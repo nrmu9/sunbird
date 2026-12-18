@@ -13,6 +13,10 @@ use std::{
          Ordering,
       },
    },
+   time::{
+      Duration,
+      Instant,
+   },
 };
 
 use phoenix_hook::image::Image;
@@ -54,7 +58,12 @@ thread_local! {
 struct Row {
    guild:  Option<u64>,
    author: Option<u64>,
+   /// When to look for the server again, which is not stored yet.
+   again:  Option<Instant>,
 }
+
+/// Phoenix stores a new channel within a few seconds.
+const AGAIN: Duration = Duration::from_secs(3);
 
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    match crate::located::get("role_colors::member_color", || {
@@ -130,15 +139,20 @@ fn row(message: u64) -> Option<Row> {
    if message == 0 {
       return None;
    }
-   if let Some(known) = ROWS.with_borrow(|rows| rows.get(message).copied()) {
+   let known = ROWS.with_borrow(|rows| rows.get(message).copied());
+   if let Some(known) = known
+      && known.again.is_none_or(|at| Instant::now() < at)
+   {
       return Some(known);
    }
    let json = crate::rows::json(message)?;
+   let server = crate::markup::live_server(message)?;
    let row = Row {
-      guild:  match crate::markup::live_server(message)? {
+      guild:  match server {
          Server::In(guild) => Some(guild),
          Server::Direct | Server::Unknown => None,
       },
+      again:  (server == Server::Unknown).then(|| Instant::now() + AGAIN),
       author: serde_json::from_str::<Posted>(&json)
          .ok()
          .and_then(|posted| posted.author?.id.parse().ok()),

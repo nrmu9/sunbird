@@ -1041,6 +1041,18 @@ unsafe fn failure(error: *const u8, runtime: &Runtime) -> Failure {
    }
 }
 
+/// Frees a transport error nobody reads.
+///
+/// # Safety
+///
+/// `error` is an owned error laid out at [`ERROR_AT`].
+pub unsafe fn drop_error(error: [usize; 4]) {
+   if let Some(dealloc) = INSTALLED.get().and_then(|installed| installed.host_dealloc) {
+      // SAFETY: forwarded from the caller.
+      let _ = unsafe { take_error(error.as_ptr().cast(), dealloc) };
+   }
+}
+
 enum Failure {
    Timeout,
    Other(String),

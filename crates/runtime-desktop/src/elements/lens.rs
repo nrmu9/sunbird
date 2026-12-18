@@ -383,6 +383,11 @@ pub unsafe fn input(event: *mut u8) -> Input {
    if held != Ok(true) || event.is_null() {
       return Input::Pass;
    }
+   if !wanted() {
+      // Its plugin went while the button was down.
+      HOLD.take();
+      return Input::Pass;
+   }
    let at = &found.input;
    // SAFETY: the locator read these fields of this enum off the dispatcher,
    // each read only for the event it is of.

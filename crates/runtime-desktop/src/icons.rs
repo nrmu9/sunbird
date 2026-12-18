@@ -84,12 +84,12 @@ pub fn layers(svg: &str) -> Option<[(IconSpec, u32); 2]> {
    let opaque = ["fill", "stroke"]
       .into_iter()
       .fold(svg.to_owned(), |svg, name| {
-         let key = format!(" {name}-opacity=\"");
-         match svg
-            .split_once(&key)
-            .and_then(|(head, rest)| Some((head, rest.split_once('"')?.1)))
-         {
-            Some((head, tail)) => format!("{head}{tail}"),
+         let element = colored(&svg, name).and_then(|element| {
+            let (head, rest) = element.split_once(&format!(" {name}-opacity=\""))?;
+            Some((element, format!("{head}{}", rest.split_once('"')?.1)))
+         });
+         match element {
+            Some((element, opaque)) => svg.replacen(element, &opaque, 1),
             None => svg,
          }
       });
@@ -103,14 +103,22 @@ pub fn layers(svg: &str) -> Option<[(IconSpec, u32); 2]> {
    ])
 }
 
-/// `svg`'s first `name="#rrggbb"`, as its digits and as opaque ARGB.
+/// The opening tag of the element `svg`'s first `name="#"` is in.
+fn colored<'s>(svg: &'s str, name: &str) -> Option<&'s str> {
+   let at = svg.find(&format!("{name}=\"#"))?;
+   let element = &svg[svg[..at].rfind('<')?..];
+   Some(element.split_once('>').map_or(element, |(tag, _)| tag))
+}
+
+/// `svg`'s first `name="#rrggbb"`, as its digits and as ARGB with that
+/// element's `name-opacity`.
 #[expect(
    clippy::cast_possible_truncation,
    clippy::cast_sign_loss,
    reason = "the opacity is clamped to 0..=1 first, so the alpha is 0..=255"
 )]
 fn first_color<'s>(svg: &'s str, name: &str) -> Option<(&'s str, u32)> {
-   let (head, rest) = svg.split_once(&format!("{name}=\"#"))?;
+   let (_, rest) = svg.split_once(&format!("{name}=\"#"))?;
    let hex = rest
       .get(..6)
       .filter(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))?;
@@ -118,10 +126,8 @@ fn first_color<'s>(svg: &'s str, name: &str) -> Option<(&'s str, u32)> {
       return None;
    }
    u32::from_str_radix(hex, 16).ok().map(|rgb| {
-      let element = &svg[head.rfind('<').unwrap_or_default()..];
-      let alpha = element
-         .split_once('>')
-         .map_or(element, |(element, _)| element)
+      let alpha = colored(svg, name)
+         .unwrap_or_default()
          .split_once(&format!("{name}-opacity=\""))
          .and_then(|(_, rest)| rest.split_once('"'))
          .and_then(|(opacity, _)| opacity.parse::<f32>().ok())
@@ -231,5 +237,21 @@ mod tests {
       assert_eq!(super::fill(r#"<svg><path fill="red" d="M0"/></svg>"#), None);
       assert_eq!(super::fill(r##"<svg fill="#fff"/>"##), None);
       assert_eq!(super::fill("<svg/>"), None);
+   }
+
+   #[test]
+   fn layers_leave_other_elements_their_opacity() {
+      let svg = r##"<svg><path fill="none" fill-opacity="0.2"/><path fill="#ff0000" fill-opacity="0.5"/><path stroke="#00ff00"/></svg>"##;
+      let [(lines, green), (shapes, red)] = super::layers(svg).unwrap();
+      assert_eq!((green, red), (0xFF00_FF00, 0x80FF_0000));
+      for layer in [lines, shapes] {
+         let phoenix_runtime::IconSpec::Svg(svg) = layer else {
+            panic!("a layer is an SVG");
+         };
+         assert!(
+            svg.contains(r#"fill-opacity="0.2""#) && !svg.contains("0.5"),
+            "{svg}"
+         );
+      }
    }
 }

@@ -23,6 +23,7 @@ use phoenix_runtime::markup::{
    Span,
    Style as Marks,
 };
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::{
    Builder,
@@ -504,11 +505,14 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
          return None;
       }
       let mut word_end = 0;
-      for (at, c) in rest.chars().enumerate() {
+      for (at, cluster) in rest.graphemes(true).enumerate() {
+         let Some(c) = cluster.chars().next() else {
+            break;
+         };
          if c.is_whitespace() || at == LONGEST_WORD {
             break;
          }
-         word_end += c.len_utf8();
+         word_end += cluster.len();
          if breaks_after(c) {
             break;
          }
@@ -574,5 +578,8 @@ mod tests {
          LONGEST_WORD,
          3
       ]);
+      // An accent stays on its letter.
+      let accented = format!("{}e\u{301}", "a".repeat(LONGEST_WORD - 1));
+      assert_eq!(words(&accented).count(), 1);
    }
 }

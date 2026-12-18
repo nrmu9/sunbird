@@ -1411,11 +1411,11 @@ pub fn node_style(ix: &Index<'_>, text: &NodeText, display: usize) -> Found<usiz
       .map(|run| (run.len(), run[0]))
       .collect::<Vec<_>>();
    counted.sort_unstable_by(|a, b| b.cmp(a));
-   let mut getters = counted
+   // Linux has a second copy of it, with its own calls inlined.
+   counted
       .into_iter()
       .take(SETTERS)
-      .map(|(_, setter)| setter)
-      .filter_map(|setter| {
+      .find_map(|(_, setter)| {
          let mut steps = ix.func(setter).ok()?.steps();
          steps.truncate(SETTER);
          let call = steps
@@ -1434,8 +1434,5 @@ pub fn node_style(ix: &Index<'_>, text: &NodeText, display: usize) -> Found<usiz
          let next = steps[call + 1..].iter().find(|step| step.op != Op::Other)?;
          (next.op == flex).then_some(getter)
       })
-      .collect::<Vec<_>>();
-   getters.sort_unstable();
-   getters.dedup();
-   one("node style", &getters)
+      .ok_or_else(|| "no common node setter gets the style".to_owned())
 }

@@ -568,6 +568,7 @@ pub unsafe fn build(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
    // panels the list no longer holds.
    crate::modal::retain_panel_actions(&drawn.iter().map(|panel| panel.id).collect::<Vec<u64>>());
    if drawn.is_empty() {
+      crate::modal::take_panel_menu(window, app);
       return None;
    }
    // The container spans the window but carries no background and takes no
@@ -592,6 +593,9 @@ pub unsafe fn build(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
       {
          stack = gpui::push_div(stack, frame);
       }
+   }
+   if let Some(menu) = crate::modal::take_panel_menu(window, app) {
+      stack = gpui::push_div(stack, menu);
    }
    if dragging {
       crate::modal::schedule_next_frame(window, app);

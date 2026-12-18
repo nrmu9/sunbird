@@ -312,6 +312,10 @@ fn laying_out() -> bool {
 }
 
 /// Whether this build's pictures can be gray.
+#[cfg_attr(
+   not(x86_desktop),
+   expect(clippy::missing_const_for_fn, reason = "x86 reads what it hooked")
+)]
 pub fn grays() -> bool {
    #[cfg(x86_desktop)]
    return supported() && gray::supported();
@@ -319,6 +323,10 @@ pub fn grays() -> bool {
    false
 }
 
+#[cfg_attr(
+   not(x86_desktop),
+   expect(clippy::missing_const_for_fn, reason = "x86 reads what it hooked")
+)]
 fn graying() -> bool {
    #[cfg(x86_desktop)]
    return grays() && gray::wanted();
@@ -326,6 +334,10 @@ fn graying() -> bool {
    false
 }
 
+#[cfg_attr(
+   not(x86_desktop),
+   expect(clippy::missing_const_for_fn, reason = "x86 reads what it hooked")
+)]
 fn lensing() -> bool {
    #[cfg(x86_desktop)]
    return supported() && lens::wanted();

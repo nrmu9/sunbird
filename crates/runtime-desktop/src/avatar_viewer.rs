@@ -14,7 +14,6 @@
 use std::{
    cell::RefCell,
    ffi::c_void,
-   ptr,
    sync::{
       Mutex,
       OnceLock,
@@ -55,6 +54,7 @@ thread_local! {
 }
 
 /// Room for a `ViewerSource`, 0x60 bytes on 2.0.101321.
+#[cfg(any(x86_desktop, target_os = "macos"))]
 const SOURCE: usize = 0x100;
 
 /// Hooks the avatar viewer's builder from [`crate::prepare`].
@@ -109,6 +109,7 @@ pub fn open(url: &str) -> Result<(), UiRefusal> {
 ///
 /// `window` and `app` are the main window's live `&mut Window` and `&mut App`
 /// in its overlay render, on GPUI's UI thread.
+#[cfg(any(x86_desktop, target_os = "macos"))]
 pub unsafe fn deliver(window: *mut c_void, app: *mut c_void) {
    let Some((opener, open)) = OPENER.get() else {
       return;
@@ -131,7 +132,7 @@ pub unsafe fn deliver(window: *mut c_void, app: *mut c_void) {
    source[0] = opener.avatar;
    source[opener.user / 8] = me;
    // An empty `Vec`: no capacity, a dangling pointer, no items.
-   let mut layers = [0usize, ptr::dangling::<u64>().addr(), 0];
+   let mut layers = [0usize, std::ptr::dangling::<u64>().addr(), 0];
    OPENING.set(Some(url));
    // SAFETY: the caller's live Window and App, an avatar source whose guild is
    // `None` and which owns nothing, and a `Vec` without an allocation.

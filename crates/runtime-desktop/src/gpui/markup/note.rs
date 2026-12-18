@@ -76,7 +76,7 @@ pub(in crate::gpui) fn draw(b: &Builder, note: &notes::Prepared, message: u64) -
       column,
       row: None,
    };
-   for run in &note.runs {
+   for (nth, run) in note.runs.iter().enumerate() {
       match run {
          Run::Text(text) => {
             for (at, line) in text.split('\n').enumerate() {
@@ -89,7 +89,7 @@ pub(in crate::gpui) fn draw(b: &Builder, note: &notes::Prepared, message: u64) -
                }
             }
          },
-         Run::Markup(prepared) => lines.markup(prepared),
+         Run::Markup(prepared) => lines.markup(prepared, nth + 1),
          Run::Icon(path) => {
             let icon = icon(b, path, look.color);
             lines.add(icon);
@@ -144,12 +144,14 @@ impl Lines<'_> {
    }
 
    /// Adds `prepared`, whose plain lines continue the one being filled and
-   /// whose other blocks stand on their own.
-   fn markup(&mut self, prepared: &Prepared) {
+   /// whose other blocks stand on their own. Its spoilers open apart from those
+   /// of the note's other runs, `nth` being this one's, and of the message.
+   fn markup(&mut self, prepared: &Prepared, nth: usize) {
       for (at, block) in prepared.markup.blocks.iter().enumerate() {
          if at > 0 && self.row.is_some() {
             self.end();
          }
+         let at = nth << 16 | at;
          let (drawn, quoted) = match block {
             Block::Line(line) if line.kind == LineKind::Text && line.bullet == 0 && !line.quote => {
                if line.spans.is_empty() {
@@ -209,11 +211,10 @@ fn link(painter: &Painter<'_>, text: &str, target: LinkTarget) -> Option<RawDiv>
    painter.b.style_div(&mut link, |s| {
       s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND);
    });
+   // GPUI knows it apart from other messages' by their rows, and an id naming
+   // the message would be kept for good.
    #[cfg(x86_desktop)]
-   let id = format!(
-      "sunbird-note-{:x}-{:x}-{:x}",
-      target.decorator, target.message, target.id
-   );
+   let id = format!("sunbird-note-{:x}-{:x}", target.decorator, target.id);
    #[cfg(x86_desktop)]
    crate::gpui::hover_style(&mut link, &id, |s| {
       if let Some(line) = s.at.underline {

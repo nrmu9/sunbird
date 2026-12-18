@@ -252,6 +252,8 @@ pub enum Frame {
    /// The caller's `rsp` at the call. System V frames address their slots
    /// from it, keeping no frame pointer.
    Stack,
+   /// The pointer the caller keeps this far from its `rsp` at the call.
+   Slot(i32),
 }
 
 /// A register by its `iced_x86` number, for saved locator results.
@@ -292,8 +294,9 @@ impl Frame {
       }
    }
 
-   /// The island code putting this into `arg`: `mov arg, reg`, or `lea arg,
-   /// [rsp+8]`, since the call into the island pushed a return address.
+   /// The island code putting this into `arg`: `mov arg, reg`, `lea arg,
+   /// [rsp+8]` or `mov arg, [rsp+8+slot]`, since the call into the island
+   /// pushed a return address.
    #[must_use]
    pub fn island(self, arg: iced_x86::Register) -> Vec<u8> {
       let split = |register: iced_x86::Register| {
@@ -307,6 +310,11 @@ impl Frame {
             vec![0x48 | from_ext << 2 | to_ext, 0x89, 0xC0 | from << 3 | to]
          },
          Self::Stack => vec![0x48 | to_ext << 2, 0x8D, 0x44 | to << 3, 0x24, 0x08],
+         Self::Slot(slot) => {
+            let mut code = vec![0x48 | to_ext << 2, 0x8B, 0x84 | to << 3, 0x24];
+            code.extend(slot.wrapping_add(8).to_le_bytes());
+            code
+         },
       }
    }
 }
@@ -318,6 +326,7 @@ impl std::fmt::Display for Frame {
       match self {
          Self::Reg(register) => f.write_str(&format!("{register:?}").to_lowercase()),
          Self::Stack => f.write_str("rsp"),
+         Self::Slot(slot) => write!(f, "[rsp+{slot:#x}]"),
       }
    }
 }
@@ -951,6 +960,9 @@ pub const LOCATORS: &[Locator] = &[
       name:     "composer mention",
       families: DESKTOP,
       run:      |ix| {
+         if ix.image.format == phoenix_hook::image::Format::Elf {
+            return Ok("built inside the message box on Linux".to_owned());
+         }
          on_profiles_target(ix, || {
             role_colors::composer_mention(ix).map(|found| format!("{found:x?}"))
          })
@@ -4175,5 +4187,7 @@ mod tests {
       assert_eq!(text(Frame::Stack, Register::RCX), "lea rcx,[rsp+8]");
       assert_eq!(text(Frame::Stack, Register::RDX), "lea rdx,[rsp+8]");
       assert_eq!(text(Frame::Stack, Register::R9), "lea r9,[rsp+8]");
+      assert_eq!(text(Frame::Slot(8), Register::RSI), "mov rsi,[rsp+10h]");
+      assert_eq!(text(Frame::Slot(0x120), Register::R8), "mov r8,[rsp+128h]");
    }
 }

@@ -110,7 +110,6 @@ use phoenix_sigs::{
       media_viewer::{
          self,
          AvatarViewer,
-         Opener,
       },
       menu::{
          self,
@@ -126,11 +125,6 @@ use phoenix_sigs::{
       modal::{
          self,
          Modal,
-      },
-      profiles::{
-         self,
-         FriendRow,
-         ProfileName,
       },
       rail::{
          self,
@@ -319,13 +313,15 @@ pub static SERVER_DROPDOWN: Locator<menu::ServerDropdown> =
    });
 pub static DM_ROW: Locator<DmRow> = Locator::new("rows::dm_row", |ix| rows::dm_row(ix));
 #[cfg(x86_desktop)]
-pub static PROFILE_NAME: Locator<ProfileName> = Locator::new("profiles::profile_name", |ix| {
-   profiles::profile_name(ix, &GPUI_LAYOUTS.get(ix)?, &HEADER_TEXT.get(ix)?)
-});
+pub static PROFILE_NAME: Locator<locate::profiles::ProfileName> =
+   Locator::new("profiles::profile_name", |ix| {
+      locate::profiles::profile_name(ix, &GPUI_LAYOUTS.get(ix)?, &HEADER_TEXT.get(ix)?)
+   });
 #[cfg(x86_desktop)]
-pub static FRIEND_ROW: Locator<FriendRow> = Locator::new("profiles::friend_row", |ix| {
-   profiles::friend_row(ix, &DM_ROW.get(ix)?, &GPUI_LAYOUTS.get(ix)?)
-});
+pub static FRIEND_ROW: Locator<locate::profiles::FriendRow> =
+   Locator::new("profiles::friend_row", |ix| {
+      locate::profiles::friend_row(ix, &DM_ROW.get(ix)?, &GPUI_LAYOUTS.get(ix)?)
+   });
 #[cfg(target_os = "linux")]
 pub static PRIMARY_DISPLAY: Locator<locate::LinuxPrimaryDisplay> =
    Locator::new("locate::linux_primary_display", |ix| {
@@ -453,9 +449,11 @@ pub static AVATAR_VIEWER: Locator<AvatarViewer> =
    Locator::new("media_viewer::avatar_viewer", |ix| {
       media_viewer::avatar_viewer(ix)
    });
-pub static VIEWER_OPENER: Locator<Opener> = Locator::new("media_viewer::opener", |ix| {
-   media_viewer::opener(ix, &AVATAR_VIEWER.get(ix)?)
-});
+#[cfg(x86_desktop)]
+pub static VIEWER_OPENER: Locator<media_viewer::Opener> =
+   Locator::new("media_viewer::opener", |ix| {
+      media_viewer::opener(ix, &AVATAR_VIEWER.get(ix)?)
+   });
 #[cfg(x86_desktop)]
 pub static VIEWER_ZOOM: Locator<usize> =
    Locator::new("media_viewer::set_zoom", |ix| media_viewer::set_zoom(ix));
@@ -537,7 +535,6 @@ pub static REPLY_AUTHOR_TEXT: Locator<locate::author_text::AuthorText> =
       let color = AUTHOR_TEXT.get(ix)?.color;
       locate::author_text::reply(ix, &HEADER.get(ix)?, &HEADER_TEXT.get(ix)?, color)
    });
-#[cfg(x86_desktop)]
 pub static NODE_STYLE: Locator<usize> = Locator::new("header::node_style", |ix| {
    locate::header::node_style(
       ix,

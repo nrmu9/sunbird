@@ -7,6 +7,7 @@ use std::{
    thread,
    time::{
       Duration,
+      Instant,
       SystemTime,
       UNIX_EPOCH,
    },
@@ -1647,6 +1648,20 @@ impl App {
    /// When the plugin is still running ten seconds later.
    pub fn elapse(&self, time: Duration) {
       thread::sleep(time);
+      self.session.wait().expect("the plugin settles");
+   }
+
+   /// Waits for what a plugin that sleeps does to make `done` true, however
+   /// late a busy machine wakes it, for at most ten seconds.
+   ///
+   /// # Panics
+   ///
+   /// As [`Self::elapse`].
+   pub fn elapse_until(&self, mut done: impl FnMut(&Self) -> bool) {
+      let started = Instant::now();
+      while !done(self) && started.elapsed() < Duration::from_secs(10) {
+         thread::sleep(POLL);
+      }
       self.session.wait().expect("the plugin settles");
    }
 

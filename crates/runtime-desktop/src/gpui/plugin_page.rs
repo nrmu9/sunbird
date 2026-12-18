@@ -388,7 +388,8 @@ fn slider_section(
             min:   slider.min,
             max:   slider.max,
             step:  slider.step,
-            value: value as f32,
+            // A value saved before the setting had this track may be off it.
+            value: (value as f32).clamp(slider.min, slider.max),
             marks: slider
                .marks
                .iter()

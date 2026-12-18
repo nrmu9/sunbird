@@ -122,12 +122,16 @@ pub(super) fn start_frame() {
    DRAWN.set(None);
 }
 
-/// The open menu, once the tree holding its node was drawn.
-pub(super) fn take_menu() -> Option<RawDiv> {
+/// The menu open over the modal's page, or over one outside it, once the trees
+/// that may hold its node were drawn.
+pub(super) fn take_menu(outside: bool) -> Option<RawDiv> {
    let drawn = DRAWN.take();
    if drawn.is_none() {
       // Its node may be gone, and Escape would close the menu nobody sees.
-      *OPEN.lock().unwrap_or_else(PoisonError::into_inner) = None;
+      let _ = OPEN
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .take_if(|menu| super::is_outside_modal(menu.page) == outside);
    }
    drawn
 }

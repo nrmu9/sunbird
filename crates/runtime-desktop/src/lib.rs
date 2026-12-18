@@ -2127,6 +2127,10 @@ impl Platform for Desktop {
 }
 
 /// Whether plugins can write authors' names at `decoration` on this build.
+#[cfg_attr(
+   not(x86_desktop),
+   expect(clippy::missing_const_for_fn, reason = "x86 reads what it hooked")
+)]
 fn writes_names(decoration: Decoration) -> bool {
    #[cfg(x86_desktop)]
    let writes = if decoration == Decoration::ReplyAuthorText {

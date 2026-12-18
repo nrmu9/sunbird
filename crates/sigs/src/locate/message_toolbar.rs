@@ -221,9 +221,11 @@ fn none_of(ix: &Index<'_>, steps: &[Step], flag: Reg) -> Option<u8> {
          _ => None,
       }
    })?;
-   step.steps().iter().find_map(|step| {
+   let steps = step.steps();
+   let held = holders(ix.isa, &steps, flag);
+   steps.iter().zip(held).find_map(|(step, held)| {
       match step.op {
-         Op::Cmp { reg, value } if reg == flag => u8::try_from(value).ok(),
+         Op::Cmp { reg, value } if held & 1 << reg != 0 => u8::try_from(value).ok(),
          _ => None,
       }
    })
@@ -261,10 +263,9 @@ fn built_button(ix: &Index<'_>, start: usize, child_node: usize) -> Option<usize
    if let [inner] = calls[..] {
       calls = ix.func(inner).ok()?.calls();
    }
-   match calls[..] {
-      [.., button, last] if last == child_node => Some(button),
-      _ => None,
-   }
+   // What unwinding drops comes after it on Linux.
+   let added = calls.iter().position(|&callee| callee == child_node)?;
+   calls.get(added.checked_sub(1)?).copied()
 }
 
 /// Where the context the button's body takes holds the address of the

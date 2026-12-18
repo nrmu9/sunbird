@@ -672,6 +672,7 @@ pub fn cached_tint(message_id: u64) -> Option<u32> {
 }
 
 /// What the timeout icon on `message_id` says, when a plugin answers for it.
+#[cfg(x86_desktop)]
 pub fn timeout_text(message_id: u64) -> Option<String> {
    let cache = CACHE.read().ok()?;
    cache
@@ -701,15 +702,18 @@ pub fn cached_edits(message_id: u64) -> Vec<String> {
 
 /// What plugins write as the author's name on `message_id`, by the last one
 /// that does (called inside `MessageRow::render`, like the one below).
+#[cfg(x86_desktop)]
 pub fn author_text(message_id: u64) -> Vec<NamePart> {
    cached_name(message_id, |item| &item.author)
 }
 
 /// What plugins write as the name in `message_id`'s reply preview.
+#[cfg(x86_desktop)]
 pub fn reply_author_text(message_id: u64) -> Vec<NamePart> {
    cached_name(message_id, |item| &item.reply)
 }
 
+#[cfg(x86_desktop)]
 fn cached_name(message_id: u64, name: fn(&RenderedAccessory) -> &Vec<NamePart>) -> Vec<NamePart> {
    CACHE
       .read()
@@ -728,6 +732,7 @@ fn cached_name(message_id: u64, name: fn(&RenderedAccessory) -> &Vec<NamePart>) 
 
 /// Whether a plugin hides Discord's own buttons in the toolbar over
 /// `message_id`.
+#[cfg(x86_desktop)]
 pub fn bare_toolbar(message_id: u64) -> bool {
    CACHE.read().is_ok_and(|cache| {
       cache
@@ -994,7 +999,6 @@ unsafe extern "C" fn build_body_detour(
 }
 
 /// Whether the message body builder is hooked.
-#[cfg(x86_desktop)]
 pub fn tints_body() -> bool {
    ORIG_BUILD_BODY.get().is_some()
 }

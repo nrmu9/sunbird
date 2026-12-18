@@ -850,7 +850,16 @@ impl Plugin for ShowMeYourName {
       let pieces = STATE.with_borrow_mut(|state| {
          let (kind, known) = match tag {
             Hook::MemberList | Hook::DmList => (Kind::User, state.names.contains_key(&id)),
-            _ => (Kind::Message, state.messages.contains_key(&id)),
+            // Names and messages are forgotten apart.
+            _ => {
+               let named = |user: u64| state.names.contains_key(&user);
+               (
+                  Kind::Message,
+                  state.messages.get(&id).is_some_and(|said| {
+                     said.author.is_none_or(named) && said.reply.is_none_or(|(user, _)| named(user))
+                  }),
+               )
+            },
          };
          // Names a message brought do not say the lists' tables were read.
          let read = match tag {

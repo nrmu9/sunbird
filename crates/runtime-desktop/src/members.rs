@@ -954,6 +954,7 @@ mod arm64 {
       Ordering,
       c_void,
       decorate,
+      decorate_row,
    };
 
    type DmRowFn = unsafe extern "C" fn(

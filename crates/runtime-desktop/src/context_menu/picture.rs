@@ -162,6 +162,12 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
 pub fn added(row: &WasmImageRow) -> Result<(), UiRefusal> {
    let drawn = match row.control {
       ImageControl::Checkbox(_) => true,
+      // The slider divides by its range, in `f32`.
+      ImageControl::Slider { min, max, .. }
+         if !((single(max) - single(min)).is_normal() && min < max) =>
+      {
+         return Err(UiRefusal::Failed);
+      },
       ImageControl::Slider { .. } => {
          SLIDER.get().is_some() && hosted::has_slider() && crate::modal::has_entities()
       },

@@ -1177,6 +1177,7 @@ mod body_stream {
       RawPinnedFuture,
       StreamedResult,
       make_owned_bytes,
+      outgoing,
    };
 
    /// `Poll<Option<Result<Bytes, Error>>>`.
@@ -1363,15 +1364,31 @@ mod body_stream {
          END => Next::End,
          PENDING => Next::Pending,
          // SAFETY: an error item keeps its error where a chunk keeps its `Bytes`.
-         _ => Next::Failed(unsafe { ptr::from_ref(&item.bytes).cast::<[usize; 4]>().read() }),
+         _ => Next::Failed(unsafe { error_of(&item) }),
       }
+   }
+
+   /// The error `item` holds, whose owner the caller becomes.
+   ///
+   /// # Safety
+   ///
+   /// `item` is neither a chunk, the end nor pending, and its error is not
+   /// taken.
+   const unsafe fn error_of(item: &Item) -> [usize; 4] {
+      // SAFETY: an error item keeps its error where a chunk keeps its `Bytes`.
+      unsafe { ptr::from_ref(&item.bytes).cast::<[usize; 4]>().read() }
    }
 
    unsafe fn drop(this: *mut c_void) {
       // SAFETY: `this` is the box `wrap` leaked, dropped once.
       let mut wrapped = unsafe { Box::from_raw(this.cast::<Wrapped>()) };
-      if let Some(item) = wrapped.ready.take().filter(|item| item.tag == CHUNK) {
-         take_chunk(&item, &mut Vec::new());
+      match wrapped.ready.take() {
+         Some(item) if item.tag == CHUNK => take_chunk(&item, &mut Vec::new()),
+         Some(item) if !matches!(item.tag, END | PENDING) => {
+            // SAFETY: an error item nothing polled, so its error is still here.
+            unsafe { outgoing::drop_error(error_of(&item)) };
+         },
+         _ => {},
       }
       // Discord drops bodies it never reads, like a DELETE's 204, so the hooks
       // still see the response, with what arrived of its body.

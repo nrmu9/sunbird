@@ -73,6 +73,10 @@ type LabelFn = unsafe extern "C" fn(*mut Label, u8, usize, *const c_void, usize)
 
 type MessagesFn = unsafe extern "C" fn(*const c_void, *const c_void) -> *mut u64;
 
+/// How many entries [`TOLD`] and [`NATIVE`] hold before they start over, which
+/// costs a layout or a label until the next one.
+const MAX_KEPT: usize = 4096;
+
 /// Where a plugin's text takes the number of messages.
 const COUNT: &str = "{count}";
 
@@ -98,6 +102,8 @@ thread_local! {
    /// The changes each channel's messages were last told of, by address. One
    /// reused for another channel's costs a layout at most.
    static TOLD: RefCell<HashMap<usize, u64>> = RefCell::new(HashMap::new());
+   /// The first messages of Discord's own groups, whose rows keep its text.
+   static NATIVE: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
 }
 
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
@@ -208,7 +214,12 @@ unsafe extern "C" fn messages(entity: *const c_void, app: *const c_void) -> *mut
    let changes = CHANGES.load(Ordering::Acquire);
    if changes > 0
       && let Some(found) = FOUND.get()
-      && TOLD.with_borrow_mut(|told| told.insert(messages.addr(), changes)) != Some(changes)
+      && TOLD.with_borrow_mut(|told| {
+         if told.len() >= MAX_KEPT {
+            told.clear();
+         }
+         told.insert(messages.addr(), changes)
+      }) != Some(changes)
    {
       // SAFETY: Discord's own messages, whose revision the locator read off
       // this call, and which only this thread touches.
@@ -229,12 +240,24 @@ unsafe extern "C" fn group(
    let original = *GROUP.wait();
    // SAFETY: forwards Discord's arguments.
    let ret = unsafe { original(out, messages, len, index) };
-   // SAFETY: the original set the kind in Discord's slot.
-   if ACTIVE.load(Ordering::Acquire) && unsafe { (*out).kind } == NONE && index < len {
+   if ACTIVE.load(Ordering::Acquire) && index < len {
       let _ = std::panic::catch_unwind(|| {
+         // SAFETY: the original set the kind in Discord's slot, and the first
+         // message of a group.
+         let native = unsafe { ((*out).kind != NONE).then(|| (*out).first) };
+         if let Some(first) = native {
+            NATIVE.with_borrow_mut(|native| {
+               if native.len() >= MAX_KEPT {
+                  native.clear();
+               }
+               native.insert(first);
+            });
+            return;
+         }
          // SAFETY: Discord's list of `len` live messages, at `index` of which
          // it just read.
          if let Some(found) = unsafe { folded(original, messages, len, index) } {
+            NATIVE.with_borrow_mut(|native| native.remove(&found.first));
             // SAFETY: the slot holds a whole group, and nothing in it drops.
             unsafe { out.write(found) };
          }
@@ -265,10 +288,12 @@ unsafe fn folded(
    };
    let id = word(index, found.id);
    let folds = FOLDS.read().unwrap_or_else(PoisonError::into_inner);
-   let fold = folds.iter().find(|fold| fold.messages.contains(&id))?;
+   // Of two folds with one message, the first has it.
+   let owner = |id: u64| folds.iter().position(|fold| fold.messages.contains(&id));
+   let fold = owner(id)?;
    let within = |at: usize| {
       let mut own = std::mem::MaybeUninit::<Group>::uninit();
-      fold.messages.contains(&word(at, found.id))
+      owner(word(at, found.id)) == Some(fold)
          // SAFETY: the original always sets the kind.
          && unsafe {
             original(own.as_mut_ptr(), messages, len, at);
@@ -326,6 +351,9 @@ unsafe extern "C" fn label(
    // SAFETY: forwards Discord's arguments.
    let ret = unsafe { (LABEL.wait())(out, kind, count, authors, len) };
    let text = DRAWN.get().and_then(|first| {
+      if NATIVE.with_borrow(|native| native.contains(&first)) {
+         return None;
+      }
       let folds = FOLDS.read().unwrap_or_else(PoisonError::into_inner);
       let fold = folds.iter().find(|fold| fold.messages.contains(&first))?;
       let text = if count == 1 {

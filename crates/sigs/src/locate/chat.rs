@@ -107,7 +107,7 @@ pub fn delete_command(ix: &Index<'_>) -> Found<DeleteCommand> {
    let steps = via.flat_steps();
    let call = steps
       .iter()
-      .position(|step| step.op == Op::Call(runner.start))
+      .position(|step| via.callee(step) == Some(runner.start))
       .ok_or("the delete command does not reach its runner")?;
    if !steps[call.saturating_sub(ARGS)..call]
       .iter()

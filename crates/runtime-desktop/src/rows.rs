@@ -32,10 +32,11 @@ static LIVE: LazyLock<RwLock<BoundedCache<Seen>>> =
 /// `message` points to the live `Message` the row renders, for the call.
 pub unsafe fn rendering(message: *const u8, id: u64) {
    #[cfg(x86_desktop)]
-   let colors = crate::role_colors::reads_rows();
+   let read = crate::role_colors::reads_rows()
+      || crate::context_menu::active(phoenix_runtime::MenuTarget::MessageToolbar) > 0;
    #[cfg(not(x86_desktop))]
-   let colors = false;
-   if !colors && !crate::accessories::active() && !crate::members::HEADERS.active() {
+   let read = false;
+   if !read && !crate::accessories::active() && !crate::members::HEADERS.active() {
       return;
    }
    let at = message.addr();
@@ -51,6 +52,20 @@ pub unsafe fn rendering(message: *const u8, id: u64) {
       .unwrap_or_else(PoisonError::into_inner)
       .insert(id, (at, json.clone()));
    crate::headers::rendered(id, json.as_deref());
+}
+
+/// The channel of message `id`, whose row renders or did.
+#[cfg(x86_desktop)]
+pub fn channel(id: u64) -> Option<u64> {
+   #[derive(serde::Deserialize)]
+   struct Placed {
+      channel_id: String,
+   }
+   serde_json::from_str::<Placed>(&json(id)?)
+      .ok()?
+      .channel_id
+      .parse()
+      .ok()
 }
 
 /// The JSON of message `id` as its row last rendered it.

@@ -86,7 +86,7 @@ pub fn live_server(id: u64) -> Option<Server> {
    let channel = placed.channel_id?.parse().ok()?;
    let state = phoenix_runtime::state()?;
    let database = phoenix_runtime::store::database(&state.files_dir()).ok()?;
-   Some(markup::channel_guild(&database, channel).map_or(Server::Direct, Server::In))
+   Some(markup::channel_server(&database, channel))
 }
 
 /// The local clock, its hour cycle read once.

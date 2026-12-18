@@ -130,10 +130,17 @@ struct Bar {
    drag:    Option<(f32, f32)>,
 }
 
-/// By box id, so GPUI's element state keeps reading the same handle.
-static BARS: LazyLock<Mutex<HashMap<String, Bar>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+#[derive(Default)]
+struct Bars {
+   /// By box id, so GPUI's element state keeps reading the same handle.
+   open: HashMap<String, Bar>,
+   /// Those of closed pages, for the next ones.
+   free: Vec<Handle>,
+}
 
-fn bars() -> MutexGuard<'static, HashMap<String, Bar>> {
+static BARS: LazyLock<Mutex<Bars>> = LazyLock::new(Mutex::default);
+
+fn bars() -> MutexGuard<'static, Bars> {
    BARS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -174,17 +181,26 @@ pub fn attach(
    app: *mut c_void,
 ) -> Option<Thumb> {
    let mut bars = bars();
-   if !bars.contains_key(id) {
+   let Bars { open, free } = &mut *bars;
+   if !open.contains_key(id) {
       // Only the open page's boxes are drawn again.
-      bars.retain(|_, bar| bar.page == page);
-      bars.insert(id.to_owned(), Bar {
+      free.extend(
+         open
+            .extract_if(|_, bar| bar.page != page)
+            .map(|(_, bar)| bar.handle),
+      );
+      let handle = free.pop().map_or_else(Handle::new, |handle| {
+         handle.scroll_to([0.0, 0.0]);
+         Some(handle)
+      })?;
+      open.insert(id.to_owned(), Bar {
          page,
-         handle: Handle::new()?,
+         handle,
          content: 0,
          drag: None,
       });
    }
-   let bar = bars.get_mut(id)?;
+   let bar = open.get_mut(id)?;
    bar.handle.track(div);
    let mut hasher = DefaultHasher::new();
    keys(nodes, &mut hasher);
@@ -223,7 +239,7 @@ pub fn grab(id: &str) {
    let Some(pointer) = phoenix_ui_desktop::pointer() else {
       return;
    };
-   if let Some(bar) = bars().get_mut(id)
+   if let Some(bar) = bars().open.get_mut(id)
       && let Some(at) = bar.handle.position()
    {
       bar.drag = Some((pointer.y, at.offset[1]));

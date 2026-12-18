@@ -329,7 +329,7 @@ pub enum Owner {
 static ACTIVE_COUNT: [AtomicUsize; KINDS] = [const { AtomicUsize::new(0) }; KINDS];
 
 /// How many rows a menu of this kind would draw.
-fn active(kind: MenuTarget) -> usize {
+pub fn active(kind: MenuTarget) -> usize {
    ACTIVE_COUNT[slot(kind)].load(Ordering::Acquire)
 }
 static ACTIONS: LazyLock<RwLock<Vec<ActionMeta>>> = LazyLock::new(|| RwLock::new(Vec::new()));
@@ -689,7 +689,7 @@ pub fn toolbar_buttons(message: u64) -> Vec<ToolbarButton> {
       .clone();
    let target = Target::Message {
       id:      message,
-      channel: 0,
+      channel: crate::rows::channel(message).unwrap_or_default(),
    };
    actions
       .iter()

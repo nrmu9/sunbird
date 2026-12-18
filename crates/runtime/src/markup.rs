@@ -958,21 +958,37 @@ pub fn message_place(database: &Path, id: u64) -> Option<(u64, Option<u64>)> {
    )
    .ok()?;
    let channel = found.first("k")?.text()?.split_once(':')?.0.parse().ok()?;
-   Some((channel, channel_guild(database, channel)))
+   let guild = match channel_server(database, channel) {
+      Server::In(guild) => Some(guild),
+      Server::Direct | Server::Unknown => None,
+   };
+   Some((channel, guild))
 }
 
 /// The server `channel` is in, from the `<guild>:<channel>` key Phoenix keeps
-/// it under, where DMs have server 0.
+/// it under, where DMs have server 0. Unknown until it keeps it, a few seconds
+/// after the channel is there.
 #[must_use]
-pub fn channel_guild(database: &Path, channel: u64) -> Option<u64> {
-   let rows = store::query(
-      database,
-      "SELECT k FROM channels WHERE k LIKE ? LIMIT 1",
-      &[format!("%:{channel:0>20}")],
-   )
-   .ok()?;
-   let guild = rows.first("k")?.text()?.split_once(':')?.0.parse().ok()?;
-   (guild != 0).then_some(guild)
+pub fn channel_server(database: &Path, channel: u64) -> Server {
+   let guild = || {
+      store::query(
+         database,
+         "SELECT k FROM channels WHERE k LIKE ? LIMIT 1",
+         &[format!("%:{channel:0>20}")],
+      )
+      .ok()?
+      .first("k")?
+      .text()?
+      .split_once(':')?
+      .0
+      .parse()
+      .ok()
+   };
+   match guild() {
+      None => Server::Unknown,
+      Some(0) => Server::Direct,
+      Some(guild) => Server::In(guild),
+   }
 }
 
 const MONTHS: [&str; 12] = [

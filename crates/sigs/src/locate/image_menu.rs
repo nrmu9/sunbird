@@ -85,7 +85,17 @@ pub fn image_menu(ix: &Index<'_>, message: &MessageMenu) -> Found<usize> {
       at = ix
          .func(at)?
          .callers()
-         .one("the picture menu's caller")?
+         .one("the picture menu's caller")
+         .or_else(|missing| {
+            // Linux loads a function it calls in a loop from its slot first.
+            let slots = ix.image.pointers_to(at);
+            let sites = slots
+               .into_iter()
+               .flat_map(|slot| ix.loads_of(slot..slot + 1));
+            ix.funcs(sites.map(|(site, _)| site).collect::<Vec<_>>())
+               .one("the picture menu's caller")
+               .map_err(|_| missing)
+         })?
          .start;
    }
    Err("the picture menu joins no groups".to_owned())

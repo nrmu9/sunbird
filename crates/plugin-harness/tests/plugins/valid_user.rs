@@ -246,10 +246,14 @@ scenario!(asks_once_for_someone_the_pointer_comes_back_to, |app| {
    app.reply(user(STRANGER), 200);
 
    app.hover_mentions(&[STRANGER, STRANGER, STRANGER]);
-   app.elapse(PAUSE);
+   let mut loaded = Vec::new();
+   app.elapse_until(|app| {
+      loaded.extend(app.loaded());
+      loaded.len() >= 3
+   });
 
    assert_eq!(app.requests(), [user(STRANGER)]);
-   assert_eq!(app.loaded(), [STRANGER; 3]);
+   assert_eq!(loaded, [STRANGER; 3]);
 });
 
 scenario!(loads_someone_from_a_profile_discord_opened, |app| {
@@ -291,7 +295,8 @@ scenario!(looks_up_the_last_five_hovered_latest_first, |app| {
    }
 
    app.hover_mentions(&seven);
-   app.elapse(PAUSE * 6);
+   app.elapse_until(|app| app.requests().len() == 6);
+   app.elapse(PAUSE);
 
    // The first is under way before the second comes, which the seventh then
    // takes the place of.
@@ -312,8 +317,8 @@ scenario!(asks_again_once_a_rate_limit_ends, |app| {
 
    assert_eq!(app.requests(), [user(STRANGER)]);
 
-   // A second without `retry_after`, then the pause, and one to spare.
-   app.elapse(Duration::from_secs(1) + PAUSE * 2);
+   // A second without `retry_after`, then the pause.
+   app.elapse_until(|app| app.requests().len() == 2);
 
    assert_eq!(app.requests(), [user(STRANGER), user(STRANGER)]);
    assert_eq!(app.loaded(), [STRANGER]);

@@ -47,12 +47,13 @@ struct Kept {
    english: &'static str,
 }
 
-/// A key's English, its text, and when Discord gave it, `None` until it has.
-type Known = (&'static str, Option<(String, Instant)>);
+/// Discord's text and when it gave it, `None` until it has.
+type Known = Option<(String, Instant)>;
 
 static UI_THREAD: OnceLock<ThreadId> = OnceLock::new();
 static ASKED: Mutex<Vec<Asked>> = Mutex::new(Vec::new());
-static KNOWN: LazyLock<Mutex<HashMap<&'static str, Known>>> =
+/// By key and English, since a plugin may ask for one key with another English.
+static KNOWN: LazyLock<Mutex<HashMap<(&'static str, &'static str), Known>>> =
    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Discord's text for each key of `asked` in the language it shows, the
@@ -73,19 +74,16 @@ pub fn texts(asked: &[(String, String)]) -> Vec<String> {
                && key
                   .bytes()
                   .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_');
-            match known.get_key_value(key.as_str()) {
-               _ if !shaped => Slot::Answered(english.clone()),
-               Some((_, (kept, Some((text, at))))) if *kept == english && at.elapsed() < FRESH => {
-                  Slot::Answered(text.clone())
-               },
-               Some((&key, (kept, _))) if *kept == english => {
-                  Slot::Ask(Kept { key, english: kept })
-               },
-               _ if known.len() >= MAX_KEYS => Slot::Answered(english.clone()),
-               found => {
-                  let key = found.map_or_else(|| crate::gpui::intern_str(key), |(&key, _)| key);
+            if !shaped {
+               return Slot::Answered(english.clone());
+            }
+            match known.get(&(key.as_str(), english.as_str())) {
+               Some(Some((text, at))) if at.elapsed() < FRESH => Slot::Answered(text.clone()),
+               None if known.len() >= MAX_KEYS => Slot::Answered(english.clone()),
+               _ => {
+                  let key = crate::gpui::intern_str(key);
                   let english = crate::gpui::intern_str(english);
-                  known.insert(key, (english, None));
+                  known.entry((key, english)).or_default();
                   Slot::Ask(Kept { key, english })
                },
             }
@@ -112,6 +110,7 @@ pub fn texts(asked: &[(String, String)]) -> Vec<String> {
             keys: ask.clone(),
             done,
          });
+      #[cfg(any(x86_desktop, target_os = "macos"))]
       crate::redraw::invalidate(&[crate::redraw::Target::Overlays]);
       crate::accessories::invalidate_discord_windows();
       answer
@@ -147,7 +146,7 @@ fn look_up(Kept { key, english }: Kept) -> String {
    KNOWN
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
-      .insert(key, (english, Some((text.clone(), Instant::now()))));
+      .insert((key, english), Some((text.clone(), Instant::now())));
    text
 }
 

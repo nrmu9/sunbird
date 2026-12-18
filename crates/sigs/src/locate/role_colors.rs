@@ -29,11 +29,16 @@ use crate::{
    locate::{
       ARG,
       Frame,
+      arg_offset,
       framed_steps,
       regs_of,
       rep_movsb,
-      rows::SAVED,
+      rows::{
+         SAVED,
+         x86_frame,
+      },
       seeded_steps,
+      selectable::holders,
       stack_arg,
       stack_arity,
    },
@@ -292,15 +297,15 @@ fn shared<'a, 'ix>(
 }
 
 /// Whether `func` copies out the style of the run its position falls in: a
-/// leaf that steps through the runs of its second argument and ends in one
-/// block copy.
+/// short loop over the runs of its second argument that ends in one block copy.
+/// Linux makes the style of a position past them in a call.
 fn finds_run(ix: &Index<'_>, func: &Func<'_>) -> bool {
    let Some(markup) = ix.isa.arg(1) else {
       return false;
    };
    let steps = func.steps();
    func.size() <= STYLE_AT_SIZE
-      && func.calls().is_empty()
+      && func.calls().len() <= 1
       && steps
          .iter()
          .any(|step| matches!(step.op, Op::Load { base, size: 8, .. } if base == markup))
@@ -420,6 +425,8 @@ fn link_list(ix: &Index<'_>, push: &Func<'_>) -> Option<(isize, usize, isize)> {
    let (frame, record): (Reg, isize) = steps[..copy].iter().rev().find_map(|step| {
       match step.op {
          Op::Offset { base, offset, .. } if offset < 0 => Some((base, offset)),
+         // System V frames can keep it at their very end.
+         Op::Move { src, .. } if src == ix.isa.sp() => Some((src, 0)),
          _ => None,
       }
    })?;
@@ -450,6 +457,12 @@ fn link_list(ix: &Index<'_>, push: &Func<'_>) -> Option<(isize, usize, isize)> {
 pub const GROUP_GUILD: usize = 4;
 /// The register Win64 frames address their slots from.
 const RBP: Reg = 5;
+
+/// The register `ix`'s frames address their slots from.
+const fn frame_reg(ix: &Index<'_>) -> Reg {
+   x86_frame(ix.isa.arg(4).is_none()).0
+}
+
 /// Where an element ID made of a name and a number keeps the number.
 const ID_NUMBER: isize = 0x10;
 
@@ -476,18 +489,45 @@ pub fn member_group(ix: &Index<'_>, text_color: usize) -> Found<MemberGroup> {
             .any(|caller| list.iter().any(|func| func.start == caller.start))
       })
       .one("the member list's role header")?;
-   let steps = framed_steps(&header);
+   // Win64 has it on the stack, and System V in a register it may spill.
+   let seeds = ix.isa.arg(GROUP_GUILD).map(|reg| (reg, 0));
+   let steps = seeded_steps(ix, framed_steps(&header), seeds.as_slice());
+   let mut spills = Vec::new();
    let takes_server = steps.iter().zip(&regs_of(ix, &steps)).any(|(step, regs)| {
-      let Op::CmpMem {
-         base,
-         offset,
-         size: 8,
-         value: 0,
-      } = step.op
-      else {
-         return false;
+      let held = |reg: Reg| {
+         let value = regs[usize::from(reg)];
+         arg_offset(value) == Some(0)
+            || matches!(value, Val::Spilled { slot, bias: 0 } if spills.contains(&slot))
       };
-      matches!(regs[usize::from(base)], Val::Stack(at) if stack_arg(ix, at + offset) == Some(GROUP_GUILD))
+      match step.op {
+         Op::Cmp { reg, value: 0 } => held(reg),
+         Op::Test {
+            lhs,
+            rhs: Value::Reg(rhs),
+            ..
+         } if lhs == rhs => held(lhs),
+         Op::CmpMem {
+            base,
+            offset,
+            size: 8,
+            value: 0,
+         } => {
+            matches!(regs[usize::from(base)], Val::Stack(at) if spills.contains(&(at + offset))
+               || stack_arg(ix, at + offset) == Some(GROUP_GUILD))
+         },
+         Op::Store {
+            value: Value::Reg(reg),
+            base,
+            offset,
+            size: 8,
+         } if held(reg) => {
+            if let Val::Stack(at) = regs[usize::from(base)] {
+               spills.push(at + offset);
+            }
+            false
+         },
+         _ => false,
+      }
    });
    if !takes_server {
       return Err("the role header's server moved".to_owned());
@@ -542,7 +582,7 @@ fn role_out(ix: &Index<'_>, func: &Func<'_>) -> Option<isize> {
    if stack_arity(ix, func).is_some_and(|args| args != 5) {
       return None;
    }
-   let steps = seeded_steps(ix, func.flat_steps(), &[(ix.isa.arg(0)?, 0)]);
+   let steps = func.flat_steps();
    if !steps.iter().take(OPENING).any(|step| {
       step.op
          == Op::Cmp {
@@ -552,17 +592,28 @@ fn role_out(ix: &Index<'_>, func: &Func<'_>) -> Option<isize> {
    }) {
       return None;
    }
+   let out = ix.isa.arg(0)?;
+   // Windows returns early before the store, where only the walk keeps `out`,
+   // and Linux reloads it from a slot, which only `holders` follows.
+   let seeded = seeded_steps(ix, steps.clone(), &[(out, 0)]);
+   let walked = regs_of(ix, &seeded);
+   let walked = &walked[seeded.len() - steps.len()..];
    let colors = steps
       .iter()
-      .zip(&regs_of(ix, &steps))
-      .filter_map(|(step, regs)| {
+      .zip(holders(ix.isa, &steps, out))
+      .zip(walked)
+      .filter_map(|((step, held), regs)| {
          match step.op {
             Op::Store {
                value: Value::Reg(_),
                base,
                offset,
                size: 4,
-            } => pointed(regs[usize::from(base)]).map(|at| at + offset),
+            } => {
+               pointed(regs[usize::from(base)])
+                  .or_else(|| (held & 1 << base != 0).then_some(0))
+                  .map(|at| at + offset)
+            },
             _ => None,
          }
       })
@@ -692,7 +743,7 @@ fn fills_of(ix: &Index<'_>, func: &Func<'_>, reader: usize) -> Vec<usize> {
 pub struct VoiceName {
    /// The row's call of `fn(out, node, &State) -> out` that picks one, where
    /// a state opens with a `&bool` for the slot's color and that slot's
-   /// address. The rest are `rbp` offsets of the row's slots.
+   /// address. The rest are offsets of the row's slots from [`Frame::of`].
    pub site:   usize,
    /// The color, `0xRRGGBBAA`.
    pub color:  isize,
@@ -709,6 +760,7 @@ pub fn voice_name(ix: &Index<'_>) -> Found<VoiceName> {
    const NAME: &[u8] = b"voice-user-name-leaf";
    let row = ix.literal(NAME).one("the voice user row")?;
    let steps = row.flat_steps();
+   let frame = frame_reg(ix);
    let user = steps
       .iter()
       .enumerate()
@@ -717,7 +769,7 @@ pub fn voice_name(ix: &Index<'_>) -> Found<VoiceName> {
             return None;
          };
          (ix.image.read(target, NAME.len()) == Some(NAME))
-            .then(|| id_number(&steps, at, reg))
+            .then(|| id_number(&steps, at, reg, frame))
             .flatten()
       })
       .ok_or("the voice user's id is in no slot")?;
@@ -734,7 +786,7 @@ pub fn voice_name(ix: &Index<'_>) -> Found<VoiceName> {
    let (server, guild, color) = only(people, "the voice user's name")?;
    let sites = calls
       .windows(2)
-      .filter(|pair| takes_address(&steps[pair[0] + 1..pair[1]], color))
+      .filter(|pair| takes_address(&steps[pair[0] + 1..pair[1]], frame, color))
       .filter(|pair| {
          row.callee(&steps[pair[1]])
             .is_some_and(|callee| picks_color(ix, callee))
@@ -750,23 +802,21 @@ pub fn voice_name(ix: &Index<'_>) -> Found<VoiceName> {
    })
 }
 
-/// The frame slot `steps[at]` finds `reg` loaded from.
-fn slot_of(steps: &[Step], at: usize, reg: Reg) -> Option<isize> {
+/// The slot of `frame` that `steps[at]` finds `reg` loaded from.
+fn slot_of(steps: &[Step], at: usize, reg: Reg, frame: Reg) -> Option<isize> {
    let last = steps[..at]
       .iter()
       .rev()
       .find(|step| step.writes >> reg & 1 == 1)?;
    match last.op {
-      Op::Load {
-         base: RBP, offset, ..
-      } => Some(offset),
+      Op::Load { base, offset, .. } if base == frame => Some(offset),
       _ => None,
    }
 }
 
 /// The slot of the number in the element ID whose name `steps[at]` loads into
 /// `name`.
-fn id_number(steps: &[Step], at: usize, name: Reg) -> Option<isize> {
+fn id_number(steps: &[Step], at: usize, name: Reg, frame: Reg) -> Option<isize> {
    const REACH: usize = 8;
    let stores = (at + 1..steps.len().min(at + REACH))
       .filter_map(|i| {
@@ -785,7 +835,7 @@ fn id_number(steps: &[Step], at: usize, name: Reg) -> Option<isize> {
    let &(i, number, ..) = stores
       .iter()
       .find(|&&(.., base, offset)| base == id && offset == start + ID_NUMBER)?;
-   slot_of(steps, i, number)
+   slot_of(steps, i, number, frame)
 }
 
 /// The slots of the server's tag and id and of the color that
@@ -811,14 +861,19 @@ fn person_slots(
          }
       })
       .collect::<Vec<_>>();
-   let &(.., person) = stores
-      .iter()
-      .find(|&&(base, offset, ..)| base == ix.isa.sp() && offset == FIFTH)?;
+   // System V passes it in a register.
+   let person = ix.isa.arg(4).or_else(|| {
+      stores
+         .iter()
+         .find(|&&(base, offset, ..)| base == ix.isa.sp() && offset == FIFTH)
+         .map(|&(.., person)| person)
+   })?;
+   let frame = frame_reg(ix);
    let slot = |at: isize, wide: u8| {
       let &(.., i, reg) = stores
          .iter()
          .find(|&&(base, offset, size, ..)| base == person && offset == at && size == wide)?;
-      slot_of(steps, i, reg)
+      slot_of(steps, i, reg, frame)
    };
    let colors = stores
       .iter()
@@ -832,15 +887,15 @@ fn person_slots(
    ))
 }
 
-/// Whether `steps` put the address of the frame's `slot` second in a struct.
-fn takes_address(steps: &[Step], slot: isize) -> bool {
+/// Whether `steps` put the address of `frame`'s `slot` second in a struct.
+fn takes_address(steps: &[Step], frame: Reg, slot: isize) -> bool {
    steps.windows(2).any(|pair| {
       matches!(
          (pair[0].op, pair[1].op),
          (
-            Op::Offset { reg, base: RBP, offset },
+            Op::Offset { reg, base, offset },
             Op::Store { value: Value::Reg(value), offset: 8, size: 8, .. },
-         ) if reg == value && offset == slot
+         ) if reg == value && base == frame && offset == slot
       )
    })
 }
@@ -866,7 +921,7 @@ fn picks_color(ix: &Index<'_>, func: usize) -> bool {
 pub struct DialogName {
    /// The row's call of `fn(node) -> node` on the name's finished text.
    pub site:   usize,
-   /// The register that holds the person the row is for at `site`.
+   /// What holds the person the row is for at `site`.
    pub person: Frame,
    /// Where a person keeps their user id.
    pub user:   isize,
@@ -931,20 +986,11 @@ fn dialogs<'ix>(ix: &'ix Index<'ix>) -> Found<Dialogs<'ix>> {
       .callers()
       .and(&ix.source("chat/src/ui/poll_voters.rs"))
       .one("the poll voter row")?;
-   // Both rows hand the person to the same avatar lookup.
    let person = person_at(ix, &steps, &reactor, calls)?;
    let second = ix.isa.arg(1).ok_or("no second argument register")?;
    let voter_calls = voter.calls();
-   let users = steps
-      .windows(6)
-      .filter(|window| {
-         window[0].op
-            == Op::Move {
-               dst: second,
-               src: person,
-            }
-      })
-      .filter_map(|window| window.iter().find_map(|step| reactor.callee(step)))
+   let users = avatars(ix, &steps, &reactor, person)
+      .map(|(_, callee)| callee)
       .filter(|callee| voter_calls.contains(callee))
       .filter_map(|callee| first_word(ix, &ix.func(callee).ok()?, second))
       .collect();
@@ -954,6 +1000,55 @@ fn dialogs<'ix>(ix: &'ix Index<'ix>) -> Found<Dialogs<'ix>> {
       calls,
       user: only(users, "a person's user id")?,
    })
+}
+
+/// Where a row keeps its person.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Person {
+   Reg(Reg),
+   /// A slot at this offset from a System V frame's `rsp`.
+   Slot(isize),
+}
+
+impl Person {
+   /// What `step` copies into `reg`, when that could be a person.
+   const fn passed(step: &Step, reg: Reg, sp: Reg) -> Option<Self> {
+      match step.op {
+         Op::Move { dst, src } if dst == reg => Some(Self::Reg(src)),
+         Op::Load {
+            reg: dst,
+            base,
+            offset,
+            size: 8,
+         } if dst == reg && base == sp => Some(Self::Slot(offset)),
+         _ => None,
+      }
+   }
+}
+
+/// The calls `row` hands its person to second, as both rows do to the same
+/// avatar lookup, each as its step and callee.
+fn avatars<'st>(
+   ix: &'st Index<'_>,
+   steps: &'st [Step],
+   row: &'st Func<'_>,
+   person: Person,
+) -> impl Iterator<Item = (usize, usize)> + 'st {
+   const REACH: usize = 6;
+   steps
+      .windows(REACH)
+      .enumerate()
+      .filter(move |(_, window)| {
+         ix.isa
+            .arg(1)
+            .is_some_and(|second| Person::passed(&window[0], second, ix.isa.sp()) == Some(person))
+      })
+      .filter_map(|(at, window)| {
+         window
+            .iter()
+            .enumerate()
+            .find_map(|(i, step)| Some((at + i, row.callee(step)?)))
+      })
 }
 
 /// Where the first word `func` reads of its argument `arg` is.
@@ -992,36 +1087,60 @@ fn name_calls(steps: &[Step], row: &Func<'_>, calls: NameCalls) -> Found<[usize;
    only(found, "the row's name")
 }
 
-/// The register `row` asks the name of, when it still holds the person once
-/// the name is made.
-fn person_at(ix: &Index<'_>, steps: &[Step], row: &Func<'_>, calls: NameCalls) -> Found<Reg> {
+/// What `row` asks the name of, when it still holds the person once the name
+/// is made.
+fn person_at(ix: &Index<'_>, steps: &[Step], row: &Func<'_>, calls: NameCalls) -> Found<Person> {
    let this = ix.isa.arg(0).ok_or("no first argument register")?;
    let [name, _, line] = name_calls(steps, row, calls)?;
    let person = steps[..name]
       .iter()
       .rev()
       .take_while(|step| !flow::calls(step))
-      .find_map(|step| {
-         match step.op {
-            Op::Move { dst, src } if dst == this => Some(src),
-            _ => None,
-         }
-      })
-      .ok_or("the row's person is in no register")?;
-   if steps[name..line]
-      .iter()
-      .all(|step| step.writes >> person & 1 == 0)
-   {
+      .find_map(|step| Person::passed(step, this, ix.isa.sp()))
+      .ok_or("the row's person is in no register or slot")?;
+   if steps[name..line].iter().all(|step| {
+      match person {
+         Person::Reg(reg) => step.writes >> reg & 1 == 0,
+         Person::Slot(slot) => {
+            !matches!(step.op, Op::Store { base, offset, .. }
+               if base == ix.isa.sp() && offset == slot)
+         },
+      }
+   }) {
       Ok(person)
    } else {
       Err("the row's person does not outlive its name".to_owned())
    }
 }
 
+/// `steps` without the other cases of a jump table that `steps[at]` is in one
+/// of, as a walk takes each for what comes after the one before it.
+fn only_case(steps: &[Step], at: usize) -> Vec<Step> {
+   let Some(table) = steps[..at].iter().position(flow::jumps_away) else {
+      return steps.to_vec();
+   };
+   let reached = |to: usize| {
+      steps
+         .iter()
+         .any(|step| matches!(step.op, Op::Branch(target) | Op::Jump(target) if target == to))
+   };
+   let case = (table + 1..=at)
+      .rev()
+      .find(|&start| {
+         let before = &steps[start - 1];
+         (matches!(before.op, Op::Jump(_) | Op::Ret) || flow::jumps_away(before))
+            && !reached(steps[start].at)
+      })
+      .unwrap_or(table + 1);
+   [&steps[..=table], &steps[case..]].concat()
+}
+
 fn dialog_name(ix: &Index<'_>, row: &Func<'_>, dialogs: &Dialogs<'_>) -> Found<DialogName> {
    let this = ix.isa.arg(1).ok_or("no second argument register")?;
+   let steps = row.flat_steps();
+   let [.., line] = name_calls(&steps, row, dialogs.calls)?;
    // A seed goes in front of the steps.
-   let steps = seeded_steps(ix, row.flat_steps(), &[(this, 0)]);
+   let steps = seeded_steps(ix, only_case(&steps, line), &[(this, 0)]);
    let regs = regs_of(ix, &steps);
    let person = person_at(ix, &steps, row, dialogs.calls)?;
    let [.., line] = name_calls(&steps, row, dialogs.calls)?;
@@ -1050,16 +1169,33 @@ fn dialog_name(ix: &Index<'_>, row: &Func<'_>, dialogs: &Dialogs<'_>) -> Found<D
       let from = pointed(regs[at][usize::from(base)])?;
       (reg == value).then_some(from + offset)
    };
+   // Linux keeps the tag in a register until it hands it over.
+   let tag = ix.isa.arg(2).ok_or("no third argument register")?;
+   let handed = avatars(ix, &steps, row, person).filter_map(|(at, _)| {
+      match regs[at][usize::from(tag)] {
+         Val::Spilled { slot, bias: 0 } => pointed(Val::Stack(slot)),
+         _ => None,
+      }
+   });
    let guilds = (0..line)
       .filter_map(|at| kept(at).filter(|&tag| kept(at + 2) == Some(tag + 8)))
+      .chain(handed)
       .collect();
-   let &(_, person) = SAVED
-      .iter()
-      .find(|&&(reg, _)| reg == person)
-      .ok_or("calls do not keep the row's person")?;
+   let person = match person {
+      Person::Reg(reg) => {
+         SAVED
+            .iter()
+            .find(|&&(saved, _)| saved == reg)
+            .map(|&(_, register)| Frame::Reg(register))
+            .ok_or("calls do not keep the row's person")?
+      },
+      Person::Slot(slot) => {
+         Frame::Slot(i32::try_from(slot).map_err(|err| format!("the row's person: {err}"))?)
+      },
+   };
    Ok(DialogName {
-      site:   steps[line].at,
-      person: Frame::Reg(person),
+      site: steps[line].at,
+      person,
       user:   dialogs.user,
       dialog: Frame::Reg(dialog),
       guild:  only(guilds, "the dialog's server")? - into,

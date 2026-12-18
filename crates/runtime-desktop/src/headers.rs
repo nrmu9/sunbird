@@ -33,6 +33,7 @@ use phoenix_sigs::locate::{
    header,
 };
 
+#[cfg(x86_desktop)] use crate::gpui::SharedString;
 use crate::{
    accessories::{
       self,
@@ -43,7 +44,6 @@ use crate::{
    gpui::{
       NodeStyleFn,
       OVERFLOW_HIDDEN,
-      SharedString,
       Style,
       gpui_px,
    },
@@ -363,6 +363,7 @@ pub fn install(image: &Image<'static>, found: Result<Located, String>) {
 /// [`header::TimeoutIcon::build`], with the rest of its registers.
 type TimeoutIconFn = unsafe extern "C" fn(u64, usize, usize, usize) -> usize;
 /// `translate(out, key, key_len, hash, default) -> out`.
+#[cfg(x86_desktop)]
 type TranslateFn = unsafe extern "C" fn(
    *mut SharedString,
    *const u8,
@@ -375,8 +376,10 @@ type TranslateFn = unsafe extern "C" fn(
 static TIMEOUT_ICON: OnceLock<TimeoutIconFn> = OnceLock::new();
 /// What the tooltip's hook took the call from, which stays in when the icon's
 /// fails.
+#[cfg(x86_desktop)]
 static TIMEOUT_TEXT: OnceLock<TranslateFn> = OnceLock::new();
 
+#[cfg(x86_desktop)]
 std::thread_local! {
    /// The message whose timeout icon this thread is building.
    static TIMED_OUT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -421,6 +424,7 @@ pub fn install_timeout_icon(image: &Image<'static>, ix: &crate::located::LazyInd
    }
 }
 
+#[cfg(x86_desktop)]
 unsafe extern "C" fn timeout_icon_detour(message: u64, a1: usize, a2: usize, a3: usize) -> usize {
    let build = TIMEOUT_ICON.wait();
    let held = TIMED_OUT.replace(message);
@@ -431,6 +435,7 @@ unsafe extern "C" fn timeout_icon_detour(message: u64, a1: usize, a2: usize, a3:
 }
 
 /// Answers the tooltip's text with a plugin's, when one has it.
+#[cfg(x86_desktop)]
 unsafe extern "C" fn timeout_text_detour(
    out: *mut SharedString,
    key: *const u8,

@@ -1019,6 +1019,11 @@ const OUTSIDE_MODAL: u64 = 1 << 61;
 pub const fn page_outside_modal(id: u64) -> u64 {
    id | OUTSIDE_MODAL
 }
+
+const fn is_outside_modal(page: u64) -> bool {
+   page & OUTSIDE_MODAL != 0
+}
+
 static ACTIVE_MODAL: LazyLock<Mutex<ModalState>> = LazyLock::new(|| Mutex::new(ModalState::empty()));
 
 struct ActiveGuard(MutexGuard<'static, ModalState>);
@@ -2015,6 +2020,14 @@ fn register_dismiss(name: &'static str, window: *mut c_void, app: *mut c_void) {
    // SAFETY: from a view's render, with the live window and `&mut App`;
    // `register` moves the config in.
    unsafe { (stack.register)(config.as_mut_ptr(), window, app) };
+}
+
+/// The menu open over a page outside the modal, which Escape closes, once the
+/// pages were drawn. Runs only from a view's render.
+pub fn take_panel_menu(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
+   let menu = panes::take_menu(true)?;
+   register_dismiss("sunbird-panel-menu", window, app);
+   Some(menu)
 }
 
 /// Locates mana's dismiss stack registration for [`register_dismiss`].
@@ -5774,12 +5787,15 @@ impl Tree<'_> {
             s.length(s.at.border_widths[2], gpui_px(2.0));
             s.hsla(s.at.border_color, if picked { brand } else { [0.0; 4] });
          });
+         #[cfg_attr(not(x86_desktop), expect(unused_mut, reason = "for the hover style"))]
          let mut line = gpui::text_line(
             &entry.label,
             if picked { brand } else { muted },
             16.0,
             Some(500.0),
          )?;
+         #[cfg(not(x86_desktop))]
+         let _ = at;
          #[cfg(x86_desktop)]
          if !picked && gpui::supports_hover_style() {
             let hover = crate::mana_theme::color_to_hsla(pal.text, None);
@@ -6878,7 +6894,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
       card = gpui::push_div(card, header);
    }
    scrim = gpui::push_div(scrim, card);
-   if let Some(menu) = panes::take_menu() {
+   if let Some(menu) = panes::take_menu(false) {
       scrim = gpui::push_div(scrim, menu);
    }
    Some(scrim)

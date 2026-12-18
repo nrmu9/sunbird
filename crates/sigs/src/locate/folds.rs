@@ -86,11 +86,11 @@ pub fn folds(ix: &Index<'_>) -> Found<Folds> {
          label.at
       ));
    }
-   if stack_arity(ix, &row) != Some(ROW_ARGS) {
-      return Err(format!(
-         "the folded row takes {:?} arguments",
-         stack_arity(ix, &row)
-      ));
+   // System V passes all of them in registers.
+   let on_stack = ix.isa.arg(ROW_ARGS - 1).is_none().then_some(ROW_ARGS);
+   let args = stack_arity(ix, &row);
+   if args != on_stack {
+      return Err(format!("the folded row takes {args:?} arguments"));
    }
    let (kept, revision) = kept(ix, group)?;
    Ok(Folds {
