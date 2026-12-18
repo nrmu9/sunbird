@@ -591,8 +591,8 @@ pub const fn elements_target(isa: Isa, format: phoenix_hook::image::Format) -> b
    )
 }
 
-/// `found` as text on the x86-64 Windows and Linux builds whose profile names
-/// and friend rows are hooked, and a note elsewhere.
+/// `found` as text on x86-64 Windows and Linux, the builds whose profile names,
+/// role colors and pictures are hooked, and a note elsewhere.
 #[cfg(desktop_locators)]
 fn on_profiles_target(ix: &Index<'_>, found: impl FnOnce() -> Found<String>) -> Found<String> {
    use phoenix_hook::image::Format;
@@ -744,12 +744,11 @@ pub const LOCATORS: &[Locator] = &[
       name:     "author text",
       families: DESKTOP,
       run:      |ix| {
-         if !matches!(ix.isa, crate::index::Isa::X86_64 { .. }) {
-            return Ok("unsupported desktop target".to_owned());
-         }
-         let header = header::message_header(ix)?;
-         let text = header::node_text(ix, &header)?;
-         author_text::header(ix, &header, &text).map(|found| format!("{found:x?}"))
+         on_profiles_target(ix, || {
+            let header = header::message_header(ix)?;
+            let text = header::node_text(ix, &header)?;
+            author_text::header(ix, &header, &text).map(|found| format!("{found:x?}"))
+         })
       },
    },
    #[cfg(desktop_locators)]
@@ -757,13 +756,12 @@ pub const LOCATORS: &[Locator] = &[
       name:     "reply author text",
       families: DESKTOP,
       run:      |ix| {
-         if !matches!(ix.isa, crate::index::Isa::X86_64 { .. }) {
-            return Ok("unsupported desktop target".to_owned());
-         }
-         let header = header::message_header(ix)?;
-         let text = header::node_text(ix, &header)?;
-         let author = author_text::header(ix, &header, &text)?;
-         author_text::reply(ix, &header, &text, author.color).map(|found| format!("{found:x?}"))
+         on_profiles_target(ix, || {
+            let header = header::message_header(ix)?;
+            let text = header::node_text(ix, &header)?;
+            let author = author_text::header(ix, &header, &text)?;
+            author_text::reply(ix, &header, &text, author.color).map(|found| format!("{found:x?}"))
+         })
       },
    },
    #[cfg(desktop_locators)]
@@ -932,52 +930,82 @@ pub const LOCATORS: &[Locator] = &[
    Locator {
       name:     "member role color",
       families: DESKTOP,
-      run:      |ix| role_colors::member_color(ix).map(|found| format!("{found:x?}")),
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            role_colors::member_color(ix).map(|found| format!("{found:x?}"))
+         })
+      },
    },
    #[cfg(desktop_locators)]
    Locator {
       name:     "mention style",
       families: DESKTOP,
-      run:      |ix| role_colors::mention_style(ix).map(|found| format!("{found:x?}")),
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            role_colors::mention_style(ix).map(|found| format!("{found:x?}"))
+         })
+      },
    },
    #[cfg(desktop_locators)]
    Locator {
       name:     "composer mention",
       families: DESKTOP,
-      run:      |ix| role_colors::composer_mention(ix).map(|found| format!("{found:x?}")),
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            role_colors::composer_mention(ix).map(|found| format!("{found:x?}"))
+         })
+      },
    },
    #[cfg(desktop_locators)]
    Locator {
       name:     "member list role header",
       families: DESKTOP,
       run:      |ix| {
-         let text = header::node_text(ix, &header::message_header(ix)?)?;
-         role_colors::member_group(ix, text.color).map(|found| format!("{found:x?}"))
+         on_profiles_target(ix, || {
+            let text = header::node_text(ix, &header::message_header(ix)?)?;
+            role_colors::member_group(ix, text.color).map(|found| format!("{found:x?}"))
+         })
       },
    },
    #[cfg(desktop_locators)]
    Locator {
       name:     "role lookup",
       families: DESKTOP,
-      run:      |ix| role_colors::role_by_id(ix).map(|found| format!("{found:x?}")),
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            role_colors::role_by_id(ix).map(|found| format!("{found:x?}"))
+         })
+      },
    },
    #[cfg(desktop_locators)]
    Locator {
       name:     "voice user name",
       families: DESKTOP,
-      run:      |ix| role_colors::voice_name(ix).map(|found| format!("{found:x?}")),
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            role_colors::voice_name(ix).map(|found| format!("{found:x?}"))
+         })
+      },
    },
    #[cfg(desktop_locators)]
    Locator {
       name:     "reactor name",
       families: DESKTOP,
-      run:      |ix| role_colors::reactor_name(ix).map(|found| format!("{found:x?}")),
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            role_colors::reactor_name(ix).map(|found| format!("{found:x?}"))
+         })
+      },
    },
    #[cfg(desktop_locators)]
    Locator {
       name:     "poll voter name",
       families: DESKTOP,
-      run:      |ix| role_colors::voter_name(ix).map(|found| format!("{found:x?}")),
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            role_colors::voter_name(ix).map(|found| format!("{found:x?}"))
+         })
+      },
    },
    #[cfg(desktop_locators)]
    Locator {
@@ -990,11 +1018,9 @@ pub const LOCATORS: &[Locator] = &[
       name:     "unloaded user mention",
       families: DESKTOP,
       run:      |ix| {
-         if ix.isa == crate::index::Isa::Aarch64 {
-            Ok("arm64 not supported yet".to_owned())
-         } else {
+         on_profiles_target(ix, || {
             unknown_mention::unknown_mention(ix).map(|found| format!("{found:x?}"))
-         }
+         })
       },
    },
    #[cfg(desktop_locators)]
@@ -1002,11 +1028,9 @@ pub const LOCATORS: &[Locator] = &[
       name:     "styled text",
       families: DESKTOP,
       run:      |ix| {
-         if ix.isa == crate::index::Isa::Aarch64 {
-            Ok("arm64 not supported yet".to_owned())
-         } else {
+         on_profiles_target(ix, || {
             unknown_mention::styled_text(ix).map(|found| format!("{found:x?}"))
-         }
+         })
       },
    },
    #[cfg(desktop_locators)]
@@ -1099,12 +1123,14 @@ pub const LOCATORS: &[Locator] = &[
       name:     "server dropdown",
       families: DESKTOP,
       run:      |ix| {
-         let item = menu::message_context_menu(ix)?.layout.size;
-         let items = menu::target_menus(ix, item)?
-            .guild?
-            .items
-            .ok_or("the server menu is made of message menu items")?;
-         menu::server_dropdown(ix, items.new).map(|found| format!("{found:x?}"))
+         on_profiles_target(ix, || {
+            let item = menu::message_context_menu(ix)?.layout.size;
+            let items = menu::target_menus(ix, item)?
+               .guild?
+               .items
+               .ok_or("the server menu is made of message menu items")?;
+            menu::server_dropdown(ix, items.new).map(|found| format!("{found:x?}"))
+         })
       },
    },
    #[cfg(desktop_locators)]
@@ -1409,23 +1435,18 @@ pub const LOCATORS: &[Locator] = &[
    Locator {
       name:     "message folds",
       families: DESKTOP,
-      run:      |ix| {
-         if ix.isa == crate::index::Isa::Aarch64 {
-            return Ok("arm64 not supported yet".to_owned());
-         }
-         folds::folds(ix).map(|found| format!("{found:x?}"))
-      },
+      run:      |ix| on_profiles_target(ix, || folds::folds(ix).map(|found| format!("{found:x?}"))),
    },
    #[cfg(desktop_locators)]
    Locator {
       name:     "message toolbar",
       families: DESKTOP,
       run:      |ix| {
-         if ix.isa == crate::index::Isa::Aarch64 {
-            return Ok("arm64 not supported yet".to_owned());
-         }
-         let header = header::message_header(ix)?;
-         message_toolbar::message_toolbar(ix, header.child_node).map(|found| format!("{found:x?}"))
+         on_profiles_target(ix, || {
+            let header = header::message_header(ix)?;
+            message_toolbar::message_toolbar(ix, header.child_node)
+               .map(|found| format!("{found:x?}"))
+         })
       },
    },
    #[cfg(desktop_locators)]
@@ -1445,15 +1466,14 @@ pub const LOCATORS: &[Locator] = &[
       name:     "picture menu",
       families: DESKTOP,
       run:      |ix| {
-         if ix.isa == crate::index::Isa::Aarch64 {
-            return Ok("arm64 not supported yet".to_owned());
-         }
-         let join = image_menu::image_menu(ix, &menu::message_context_menu(ix)?)?;
-         let size = hosted::slider::slider(ix)?
-            .ok_or("no Slider to put in it")?
-            .size;
-         let slider = image_menu::menu_slider(ix, size)?;
-         Ok(format!("join={join:#x}, {slider:x?}"))
+         on_profiles_target(ix, || {
+            let join = image_menu::image_menu(ix, &menu::message_context_menu(ix)?)?;
+            let size = hosted::slider::slider(ix)?
+               .ok_or("no Slider to put in it")?
+               .size;
+            let slider = image_menu::menu_slider(ix, size)?;
+            Ok(format!("join={join:#x}, {slider:x?}"))
+         })
       },
    },
    #[cfg(desktop_locators)]
@@ -1461,12 +1481,11 @@ pub const LOCATORS: &[Locator] = &[
       name:     "mouse input",
       families: DESKTOP,
       run:      |ix| {
-         if ix.isa == crate::index::Isa::Aarch64 {
-            return Ok("arm64 not supported yet".to_owned());
-         }
-         let found = gpui::keystroke_dispatch(ix)?;
-         mouse_input::mouse_input(ix, found.dispatch, found.key_down.tag)
-            .map(|found| format!("{found:x?}"))
+         on_profiles_target(ix, || {
+            let found = gpui::keystroke_dispatch(ix)?;
+            mouse_input::mouse_input(ix, found.dispatch, found.key_down.tag)
+               .map(|found| format!("{found:x?}"))
+         })
       },
    },
    #[cfg(desktop_locators)]
@@ -1797,10 +1816,9 @@ pub const LOCATORS: &[Locator] = &[
       name:     "picture arguments",
       families: DESKTOP,
       run:      |ix| {
-         if ix.isa == crate::index::Isa::Aarch64 {
-            return Ok("arm64 not supported yet".to_owned());
-         }
-         paint::picture(ix, paint::paints(ix)?.image).map(|found| format!("{found:?}"))
+         on_profiles_target(ix, || {
+            paint::picture(ix, paint::paints(ix)?.image).map(|found| format!("{found:?}"))
+         })
       },
    },
    #[cfg(x86_desktop)]
@@ -1808,11 +1826,9 @@ pub const LOCATORS: &[Locator] = &[
       name:     "user menu",
       families: DESKTOP,
       run:      |ix| {
-         if ix.isa == crate::index::Isa::Aarch64 {
-            Ok("arm64 not supported yet".to_owned())
-         } else {
+         on_profiles_target(ix, || {
             user_menu::user_menu(ix).map(|found| format!("{found:x?}"))
-         }
+         })
       },
    },
    #[cfg(x86_desktop)]
@@ -2191,23 +2207,17 @@ pub const LOCATORS: &[Locator] = &[
       name:     "media viewer opener",
       families: DESKTOP,
       run:      |ix| {
-         if !matches!(ix.isa, crate::index::Isa::X86_64 { .. }) {
-            return Ok("x86-64 only".to_owned());
-         }
-         let found = media_viewer::opener(ix, &media_viewer::avatar_viewer(ix)?)?;
-         Ok(format!("{found:x?}"))
+         on_profiles_target(ix, || {
+            let found = media_viewer::opener(ix, &media_viewer::avatar_viewer(ix)?)?;
+            Ok(format!("{found:x?}"))
+         })
       },
    },
    #[cfg(desktop_locators)]
    Locator {
       name:     "media viewer zoom",
       families: DESKTOP,
-      run:      |ix| {
-         if !matches!(ix.isa, crate::index::Isa::X86_64 { .. }) {
-            return Ok("x86-64 only".to_owned());
-         }
-         hookable(ix, media_viewer::set_zoom(ix)?)
-      },
+      run:      |ix| on_profiles_target(ix, || hookable(ix, media_viewer::set_zoom(ix)?)),
    },
    #[cfg(desktop_locators)]
    Locator {

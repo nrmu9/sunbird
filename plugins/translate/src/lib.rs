@@ -310,7 +310,8 @@ struct KagiBody {
 struct Translation {
    text:  String,
    from:  String,
-   label: String,
+   /// The name of `from`, where the service says it.
+   label: Option<String>,
 }
 
 /// What is under a message.
@@ -347,6 +348,25 @@ fn base_language(code: &str) -> String {
    code.split('-').next().unwrap_or(code).to_ascii_lowercase()
 }
 
+/// A language of any service by Google's code, in lowercase.
+fn google_code(code: &str) -> String {
+   let code = code.to_ascii_lowercase().replace('_', "-");
+   match code.as_str() {
+      "nb" => "no".to_owned(),
+      "zh-hans" => "zh-cn".to_owned(),
+      "zh-hant" => "zh-tw".to_owned(),
+      _ => code,
+   }
+}
+
+/// Whether a text in `from` needs no translation into `to`. Chinese is one
+/// language in two scripts, which a translation turns into each other.
+fn same_language(from: &str, to: &str) -> bool {
+   let (from, to) = (google_code(from), google_code(to));
+   let base = base_language(&from);
+   base == base_language(&to) && (base != "zh" || from == to)
+}
+
 /// Google's languages as code and English name, empty when it does not
 /// answer.
 async fn languages() -> Vec<(String, String)> {
@@ -379,12 +399,7 @@ async fn languages() -> Vec<(String, String)> {
 
 /// The name of a language by its code in any service's spelling.
 async fn language_name(code: &str) -> String {
-   let google = match code.to_ascii_lowercase().as_str() {
-      "nb" => "no".to_owned(),
-      "zh-hans" => "zh-cn".to_owned(),
-      "zh-hant" => "zh-tw".to_owned(),
-      other => other.to_owned(),
-   };
+   let google = google_code(code);
    languages()
       .await
       .into_iter()
@@ -419,11 +434,10 @@ async fn google(text: &str, from: &str, to: &str) -> Result<Translation, String>
    let Some(parsed) = GoogleResponse::parse(&body) else {
       return Err("Google answered something that is not JSON".to_owned());
    };
-   let label = language_name(&parsed.source_language).await;
    Ok(Translation {
-      text: parsed.translation,
-      from: parsed.source_language,
-      label,
+      text:  parsed.translation,
+      from:  parsed.source_language,
+      label: None,
    })
 }
 
@@ -480,12 +494,10 @@ async fn deepl(
    let translation = DeeplResponse::parse(&String::from_utf8_lossy(&response.body))
       .and_then(|parsed| parsed.translations.into_iter().next())
       .ok_or("DeepL answered something that is not a translation")?;
-   let from = translation.detected_source_language;
-   let label = language_name(&from).await;
    Ok(Translation {
-      text: translation.text,
-      from,
-      label,
+      text:  translation.text,
+      from:  translation.detected_source_language,
+      label: None,
    })
 }
 
@@ -538,7 +550,7 @@ async fn kagi(
    };
    let (from, label) = parsed
       .detected_language
-      .map(|lang| (lang.iso, lang.label))
+      .map(|lang| (lang.iso, Some(lang.label)))
       .unwrap_or_default();
    Ok(Translation {
       text: parsed.translation,
@@ -611,16 +623,16 @@ fn content(message: &Message) -> Option<String> {
 
 /// Puts `shown` under message `id`, or takes what is there away.
 fn show_under(id: u64, shown: Option<Shown>) {
-   NOTES.with_borrow_mut(|notes| {
+   let oldest = NOTES.with_borrow_mut(|notes| {
       notes.retain(|(key, _)| *key != id);
       notes.extend(shown.map(|shown| (id, shown)));
-      if notes.len() > MAX_NOTES {
-         notes.remove(0);
-      }
+      (notes.len() > MAX_NOTES).then(|| notes.remove(0).0)
    });
    DECORATOR.with_borrow(|slot| {
       if let Some(decorator) = slot.as_ref() {
-         decorator.invalidate(Some(id));
+         for id in oldest.into_iter().chain([id]) {
+            decorator.invalidate(Some(id));
+         }
       }
    });
 }
@@ -649,18 +661,22 @@ async fn translate_message(id: u64, content: &str, quiet: bool) {
          return;
       },
    };
-   if base_language(&translation.from) == base_language(to) || translation.text.trim() == content {
+   if same_language(&translation.from, to) || translation.text.trim() == content {
       if !quiet {
          let name = language_name(to).await;
          show_under(id, Some(Shown::Line(format!("Already in {name}"))));
       }
       return;
    }
+   let from = match translation.label {
+      Some(label) => label,
+      None => language_name(&translation.from).await,
+   };
    show_under(
       id,
       Some(Shown::Translated {
          text: translation.text,
-         from: translation.label,
+         from,
       }),
    );
 }

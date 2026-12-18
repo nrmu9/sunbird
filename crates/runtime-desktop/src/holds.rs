@@ -321,6 +321,7 @@ fn apply(held: &[Held]) {
    crate::titlebar::enable(held.iter().any(|entry| entry.hold == Hold::NativeTitlebar));
    #[cfg(x86_desktop)]
    crate::delete_confirm::skip(held.iter().any(|entry| entry.hold == Hold::NoDeleteConfirm));
+   #[cfg(x86_desktop)]
    crate::message_fade::enable(held.iter().any(|entry| entry.hold == Hold::NoMessageFade));
    #[cfg(any(x86_desktop, target_os = "macos"))]
    crate::ctrl_enter::enable(held.iter().any(|entry| entry.hold == Hold::CtrlEnterSend));

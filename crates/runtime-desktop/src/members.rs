@@ -1280,7 +1280,7 @@ mod arm64 {
       let row = unsafe { orig(out, div, child) };
       let user_id = ACTIVE_DM_USER.get();
       if ret == DM_NAME_RETURN.load(Ordering::Relaxed) && user_id != 0 && !row.is_null() {
-         decorate(row, user_id, DM_LEAD);
+         decorate_row(row, user_id, DM_LEAD, true);
       }
       row
    }

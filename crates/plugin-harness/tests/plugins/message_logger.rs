@@ -16,6 +16,12 @@ fn under(app: &App, id: u64) -> Vec<String> {
       .collect()
 }
 
+/// Whether `app` is a client the toolbar, the earlier versions, the gray
+/// pictures and the folds are hooked on.
+fn on_x86(app: &App) -> bool {
+   matches!(app.host(), Host::Linux | Host::Windows)
+}
+
 scenario!(keeps_a_message_a_placeholder_reuses_the_id_of, |app| {
    assert!(app.receive(Event::MessageCreate, &Message::new(900).saying("secret")).is_some());
 
@@ -32,7 +38,7 @@ scenario!(shows_each_version_of_an_edited_message, |app| {
    let _ = app.receive(Event::MessageCreate, &Message::new(900).saying("a"));
    let _ = app.receive(Event::MessageUpdate, &Message::new(900).saying("ab"));
    let _ = app.receive(Event::MessageUpdate, &Message::new(900).saying("abc"));
-   if matches!(app.host(), Host::Android | Host::Ios) {
+   if !on_x86(app) {
       return;
    }
 
@@ -62,7 +68,7 @@ scenario!(shows_edits_in_chat_only_when_asked, |app| {
 });
 
 scenario!(clears_a_message_from_its_toolbar, |app| {
-   if matches!(app.host(), Host::Android | Host::Ios) {
+   if !on_x86(app) {
       return;
    }
    let [edited, deleted] = [900, 901].map(|id| Message::new(id).saying("a"));
@@ -84,7 +90,7 @@ scenario!(clears_a_message_from_its_toolbar, |app| {
 });
 
 scenario!(grays_the_pictures_of_a_deleted_message, |app| {
-   if matches!(app.host(), Host::Android | Host::Ios) {
+   if !on_x86(app) {
       return;
    }
    let gray = |id| !app.decorations(Decoration::MessageMedia, id).is_empty();
@@ -96,7 +102,7 @@ scenario!(grays_the_pictures_of_a_deleted_message, |app| {
 });
 
 scenario!(folds_deleted_messages_only_when_asked, |app| {
-   if matches!(app.host(), Host::Android | Host::Ios) {
+   if !on_x86(app) {
       return;
    }
    let channel = app.server().channel().id();
@@ -128,13 +134,11 @@ scenario!(clears_the_log_of_one_chat, |app| {
       let _ = app.receive(Event::MessageCreate, &message);
       let _ = app.receive(Event::MessageDelete, &message);
    }
-   let Some(clear) = app
+   let clear = app
       .channel_actions()
       .into_iter()
       .find(|row| row.label() == "Clear Message Log")
-   else {
-      return;
-   };
+      .expect("the menu has a row to clear the log");
 
    // Under the message on phones, its text recolored on Desktop.
    let marked = |id| {
@@ -153,16 +157,19 @@ scenario!(clears_the_log_of_one_chat, |app| {
 });
 
 scenario!(clears_the_log_of_a_dm_from_its_person, |app| {
+   // Phones take no rows in a person's menu.
+   if matches!(app.host(), Host::Android | Host::Ios) {
+      assert!(app.user_actions().is_empty());
+      return;
+   }
    // Opened after the plugin started.
    let (friend, stranger) = (app.user(), app.user());
    let dm = app.dm_with(friend);
-   let Some(clear) = app
+   let clear = app
       .user_actions()
       .into_iter()
       .find(|row| row.label() == "Clear Message Log")
-   else {
-      return;
-   };
+      .expect("the menu has a row to clear the log");
    assert!(!clear.shown_on(friend));
 
    let message = Message::new(900)

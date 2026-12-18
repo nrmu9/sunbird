@@ -110,7 +110,7 @@ pub fn layers(svg: &str) -> Option<[(IconSpec, u32); 2]> {
    reason = "the opacity is clamped to 0..=1 first, so the alpha is 0..=255"
 )]
 fn first_color<'s>(svg: &'s str, name: &str) -> Option<(&'s str, u32)> {
-   let (_, rest) = svg.split_once(&format!("{name}=\"#"))?;
+   let (head, rest) = svg.split_once(&format!("{name}=\"#"))?;
    let hex = rest
       .get(..6)
       .filter(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))?;
@@ -118,7 +118,10 @@ fn first_color<'s>(svg: &'s str, name: &str) -> Option<(&'s str, u32)> {
       return None;
    }
    u32::from_str_radix(hex, 16).ok().map(|rgb| {
-      let alpha = rest
+      let element = &svg[head.rfind('<').unwrap_or_default()..];
+      let alpha = element
+         .split_once('>')
+         .map_or(element, |(element, _)| element)
          .split_once(&format!("{name}-opacity=\""))
          .and_then(|(_, rest)| rest.split_once('"'))
          .and_then(|(opacity, _)| opacity.parse::<f32>().ok())

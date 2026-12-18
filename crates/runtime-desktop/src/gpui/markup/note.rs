@@ -5,7 +5,6 @@
 use std::{
    ffi::c_void,
    mem,
-   ptr,
 };
 
 use phoenix_runtime::markup::{
@@ -30,6 +29,7 @@ use crate::{
    markup::Prepared,
    notes::{
       self,
+      LinkTarget,
       Run,
    },
 };
@@ -94,8 +94,8 @@ pub(in crate::gpui) fn draw(b: &Builder, note: &notes::Prepared, message: u64) -
             let icon = icon(b, path, look.color);
             lines.add(icon);
          },
-         Run::Link { text, token } => {
-            let link = link(&lines.painter, text, *token);
+         Run::Link { text, target } => {
+            let link = link(&lines.painter, text, *target);
             lines.add(link);
          },
       }
@@ -194,8 +194,13 @@ fn icon(b: &Builder, path: &'static str, color: [f32; 4]) -> Option<RawDiv> {
    b.push_any(&mut holder, &mut svg).then_some(holder)
 }
 
-fn link(painter: &Painter<'_>, text: &str, token: u64) -> Option<RawDiv> {
-   static PRESS: RcFnVtbl = RcFnVtbl::zst(link_press as *const c_void);
+fn link(painter: &Painter<'_>, text: &str, target: LinkTarget) -> Option<RawDiv> {
+   /// Of a boxed [`LinkTarget`], as a type of no size: Discord would free one
+   /// that has any with its own allocator after `drop_in_place`.
+   static PRESS: RcFnVtbl = RcFnVtbl {
+      drop_in_place: drop_target as *const c_void,
+      ..RcFnVtbl::zst(link_press as *const c_void)
+   };
    let look = Look {
       color: painter.palette.link,
       ..painter.base
@@ -205,14 +210,27 @@ fn link(painter: &Painter<'_>, text: &str, token: u64) -> Option<RawDiv> {
       s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND);
    });
    #[cfg(x86_desktop)]
-   crate::gpui::hover_style(&mut link, &format!("sunbird-note-{token:x}"), |s| {
+   let id = format!(
+      "sunbird-note-{:x}-{:x}-{:x}",
+      target.decorator, target.message, target.id
+   );
+   #[cfg(x86_desktop)]
+   crate::gpui::hover_style(&mut link, &id, |s| {
       if let Some(line) = s.at.underline {
          s.text_line(line, 1.0);
       }
    });
-   let data = ptr::with_exposed_provenance_mut::<u8>(usize::try_from(token).ok()?);
-   crate::modal::listen_mouse_down(&mut link, data, &PRESS);
+   let data = Box::into_raw(Box::new(target));
+   if !crate::modal::listen_mouse_down(&mut link, data.cast(), &PRESS) {
+      // SAFETY: no listener took the box made above.
+      drop(unsafe { Box::from_raw(data) });
+   }
    Some(link)
+}
+
+unsafe extern "C" fn drop_target(target: *mut LinkTarget) {
+   // SAFETY: GPUI drops its listener once, whose box `link` made.
+   drop(unsafe { Box::from_raw(target) });
 }
 
 /// Rust ABI like the `Fn::call` slot it fills, see `gpui::element_press`.
@@ -229,7 +247,9 @@ unsafe fn link_press(
          && crate::modal::hovered(hitbox, window)
          && crate::double_click::primary_press(event.cast())
       {
-         notes::press(data.addr() as u64);
+         // SAFETY: the listener owns the box `link` made while it is called.
+         let target = unsafe { data.cast::<LinkTarget>().read_unaligned() };
+         phoenix_runtime::wasm_note_press(target.decorator, target.message, target.id);
       }
    });
 }

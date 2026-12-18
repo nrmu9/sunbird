@@ -21,6 +21,7 @@ use sunbird::plugin::{
    },
    stores::{
       Cell,
+      find_message,
       sql,
    },
    types::Platform,
@@ -197,25 +198,41 @@ async fn first_text(query: &str, key: String) -> Option<String> {
    }
 }
 
+/// The server `channel` is in, which messages loaded from a channel's history
+/// do not name.
+async fn guild_of(channel: u64) -> Option<u64> {
+   let query = "SELECT json_extract(CAST(v AS TEXT), '$.guild_id') FROM channels WHERE substr(k, \
+                -20) = ? LIMIT 1";
+   first_text(query, format!("{channel:020}"))
+      .await?
+      .parse()
+      .ok()
+}
+
 /// Reads message `id` and its author's member row from the client's cache.
 /// Member keys are `guild:user`, both zero-padded to 20 digits.
 async fn read_cache(id: u64) {
-   if !STATE.with_borrow(|state| state.authors.contains_key(&id)) {
-      let query = "SELECT CAST(v AS TEXT) FROM messages WHERE k LIKE ? LIMIT 1";
-      if let Some(text) = first_text(query, format!("%:{id:020}")).await
-         && let Some(message) = Message::parse(&text)
-      {
-         remember_message(id, &message);
-      }
+   if !STATE.with_borrow(|state| state.authors.contains_key(&id))
+      && let Some(message) = find_message(id).await
+      && let Some(message) = Message::from_json(message.json())
+   {
+      remember_message(id, &message);
    }
-   let Some(Author {
-      user,
-      guild: Some(guild),
-      ..
-   }) = STATE.with_borrow(|state| state.authors.get(&id).cloned())
-   else {
+   let Some(author) = STATE.with_borrow(|state| state.authors.get(&id).cloned()) else {
       return;
    };
+   let guild = match (author.guild, author.channel) {
+      (None, Some(channel)) => guild_of(channel).await,
+      (guild, _) => guild,
+   };
+   let (Some(guild), user) = (guild, author.user) else {
+      return;
+   };
+   STATE.with_borrow_mut(|state| {
+      if let Some(author) = state.authors.get_mut(&id) {
+         author.guild = Some(guild);
+      }
+   });
    if STATE.with_borrow(|state| state.ends.contains_key(&(guild, user))) {
       return;
    }
@@ -238,7 +255,6 @@ fn redraw(id: Option<u64>) {
 /// Draws in the icon's tooltip, or next to the name when asked to and where
 /// the client's icon can't be reached, as on phones.
 fn place(style: Style) -> Result<(), String> {
-   DECORATOR.set(None);
    let draw = |hook: Hook, place: Decoration| decorate(hook.into(), place.name(), 0);
    let decorator = match style {
       Style::Tooltip => {

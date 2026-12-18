@@ -165,7 +165,7 @@ fn mount(options: &Options) -> Result<(), String> {
 struct ImageZoom;
 
 #[sunbird_sdk::plugin(
-   platform: "desktop",
+   platform: ["windows-x86_64", "linux-x86_64"],
    settings: Options,
    tags: Zoom,
    grants: [],

@@ -124,7 +124,12 @@ pub(super) fn start_frame() {
 
 /// The open menu, once the tree holding its node was drawn.
 pub(super) fn take_menu() -> Option<RawDiv> {
-   DRAWN.take()
+   let drawn = DRAWN.take();
+   if drawn.is_none() {
+      // Its node may be gone, and Escape would close the menu nobody sees.
+      *OPEN.lock().unwrap_or_else(PoisonError::into_inner) = None;
+   }
+   drawn
 }
 
 thread_local! {
@@ -163,7 +168,7 @@ unsafe fn menu_open(
 /// A press on a menu's row.
 unsafe fn menu_pick(
    data: *const u8,
-   _event: *const c_void,
+   event: *const c_void,
    phase: u8,
    hitbox: *const c_void,
    window: *const c_void,
@@ -173,8 +178,9 @@ unsafe fn menu_pick(
       if phase != PHASE_BUBBLE || !hovered(hitbox, window) {
          return;
       }
-      if let Some(ModalAction::PageButton(pick)) =
-         lookup_modal_action((data as u64).wrapping_sub(1))
+      if crate::double_click::primary_press(event)
+         && let Some(ModalAction::PageButton(pick)) =
+            lookup_modal_action((data as u64).wrapping_sub(1))
       {
          close_menu();
          page_work(move || pick());

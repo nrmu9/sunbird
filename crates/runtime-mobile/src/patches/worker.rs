@@ -21,6 +21,7 @@ use phoenix_ui_mobile::{
    Op,
    Prop,
    Props,
+   prop,
 };
 use phoenix_wire::{
    Key,
@@ -42,6 +43,7 @@ use crate::{
    patches::{
       ContributionId,
       Draft,
+      HIDDEN,
       Outcome,
       Patches,
       Place,
@@ -78,8 +80,12 @@ use crate::{
 
 pub enum Job {
    Refresh(Target),
-   /// Press a node of Phoenix's.
-   PressNode(i32),
+   /// Presses `yes` of Delete's question, whose hidden `modal` shows again when
+   /// that fails.
+   ConfirmDelete {
+      yes:   i32,
+      modal: i32,
+   },
    Evaluate(ContributionId, Place),
    Evaluated(ContributionId, Place, Outcome),
    Press(ContributionId, Place),
@@ -278,9 +284,18 @@ pub fn queue(job: Job) {
 pub fn run(job: Job) -> Vec<Op> {
    match job {
       Job::Refresh(target) => patches().redraw(target),
-      Job::PressNode(node) => {
-         events::dispatch_event(node, Prop::PRESS.key(), &Value::Obj(Vec::new()));
-         Vec::new()
+      Job::ConfirmDelete { yes, modal } => {
+         if events::dispatch_event(yes, Prop::PRESS.key(), &Value::Obj(Vec::new())) {
+            return Vec::new();
+         }
+         log::warn!("patches: Delete's question was not answered, so it shows");
+         vec![Op::Update {
+            id:    modal,
+            props: vec![
+               (HIDDEN, Value::Bool(false)),
+               (prop!("opacity"), Value::F64(1.0)),
+            ],
+         }]
       },
       Job::Select {
          pager,

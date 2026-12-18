@@ -17,6 +17,7 @@ use std::{
       OnceLock,
       PoisonError,
       atomic::{
+         AtomicBool,
          AtomicUsize,
          Ordering,
       },
@@ -110,6 +111,10 @@ struct Stream {
 /// Requests for the account on screen, which go out in place of its client's
 /// next heartbeat, and until when.
 static ASKED: Mutex<VecDeque<(Instant, String)>> = Mutex::new(VecDeque::new());
+/// Whether both hooks a request needs are in, the one that sends it and the
+/// one that answers the heartbeat it takes the place of.
+static ASKS: AtomicBool = AtomicBool::new(false);
+const MAX_ASKED: usize = 32;
 /// How long a request waits for that frame.
 const ASK_WAIT: Duration = Duration::from_secs(5);
 /// The socket that last sent more than a heartbeat, so the one of the account
@@ -175,27 +180,35 @@ pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
       .map(|&slot| (slot, detour_addr))
       .collect::<Vec<_>>();
    // SAFETY: each slot is a verified .rdata vtable slot holding start_send_fn.
-   match unsafe { image.swap_words(&writes) } {
-      Ok(_) => log::info!(
-         "gateway send: hooked {} SocketSink::start_send slots",
-         found.start_send_slots.len(),
-      ),
-      Err(err) => log::error!("gateway send: failed to swap vtable slots: {err}"),
-   }
+   let sends = match unsafe { image.swap_words(&writes) } {
+      Ok(_) => {
+         log::info!(
+            "gateway send: hooked {} SocketSink::start_send slots",
+            found.start_send_slots.len(),
+         );
+         true
+      },
+      Err(err) => {
+         log::error!("gateway send: failed to swap vtable slots: {err}");
+         false
+      },
+   };
 
-   install_recv(image, recv, host_alloc.is_some());
+   let receives = install_recv(image, recv, host_alloc.is_some());
+   ASKS.store(sends && receives, Ordering::Release);
 }
 
-fn install_recv(image: &Image<'static>, located: Found<GatewayRecv>, can_alloc: bool) {
+/// Hooks the gateway's streams. Whether frames can be injected.
+fn install_recv(image: &Image<'static>, located: Found<GatewayRecv>, can_alloc: bool) -> bool {
    if !can_alloc {
       log::warn!("gateway receive: no host allocator, frames can't be injected");
-      return;
+      return false;
    }
    let streams = match located {
       Ok(found) => found.streams,
       Err(err) => {
          log::warn!("gateway receive: {err}, frames can't be injected");
-         return;
+         return false;
       },
    };
    if streams.len() > POLL_NEXT_DETOURS.len() {
@@ -203,7 +216,7 @@ fn install_recv(image: &Image<'static>, located: Found<GatewayRecv>, can_alloc: 
          "gateway receive: {} streams, expected at most 2",
          streams.len()
       );
-      return;
+      return false;
    }
 
    let mut writes = Vec::new();
@@ -218,7 +231,7 @@ fn install_recv(image: &Image<'static>, located: Found<GatewayRecv>, can_alloc: 
       };
       let (Some(poll_next), Some(detour)) = (poll_next, detour) else {
          log::warn!("gateway receive: no memory for arm64 sret thunks");
-         return;
+         return false;
       };
       // SAFETY: poll_next is a verified dyn Stream poll_next entry (or its
       // arm64 sret_caller thunk).
@@ -233,8 +246,12 @@ fn install_recv(image: &Image<'static>, located: Found<GatewayRecv>, can_alloc: 
             "gateway receive: hooked {} stream poll_next slots",
             writes.len()
          );
+         true
       },
-      Err(err) => log::error!("gateway receive: failed to swap vtable slots: {err}"),
+      Err(err) => {
+         log::error!("gateway receive: failed to swap vtable slots: {err}");
+         false
+      },
    }
 }
 
@@ -276,7 +293,7 @@ struct Sent {
 /// time, and the one asked for here is one more than the client owes, which
 /// the request takes the place of.
 pub fn request_members(server: u64, users: &[u64]) -> bool {
-   if POLL_NEXT[0].get().is_none() {
+   if !ASKS.load(Ordering::Acquire) {
       return false;
    }
    let users = users.iter().map(u64::to_string).collect::<Vec<_>>();
@@ -296,11 +313,15 @@ pub fn request_members(server: u64, users: &[u64]) -> bool {
    ) else {
       return false;
    };
-   let expires = Instant::now() + ASK_WAIT;
-   ASKED
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner)
-      .push_back((expires, request));
+   let now = Instant::now();
+   let expires = now + ASK_WAIT;
+   let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+   asked.retain(|(expires, _)| now < *expires);
+   if asked.len() >= MAX_ASKED {
+      return false;
+   }
+   asked.push_back((expires, request));
+   drop(asked);
    queue_frame(heartbeat, expires);
    true
 }
@@ -308,7 +329,7 @@ pub fn request_members(server: u64, users: &[u64]) -> bool {
 /// The request to send in place of the heartbeat `sink` was handed, when it is
 /// the socket of the account on screen and one waits. A socket takes one
 /// frame a turn, so it can't go out next to the client's own.
-fn asked_instead(sink: usize) -> Option<String> {
+fn asked_instead(sink: usize) -> Option<(Instant, String)> {
    let active = ACTIVE_SINK.load(Ordering::Acquire);
    if active != 0 && active != sink {
       return None;
@@ -317,7 +338,7 @@ fn asked_instead(sink: usize) -> Option<String> {
    let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
    while let Some((expires, request)) = asked.pop_front() {
       if now < expires {
-         return Some(request);
+         return Some((expires, request));
       }
    }
    None
@@ -517,9 +538,16 @@ unsafe extern "C" fn start_send_detour(
             },
             _ => None,
          };
-         if let Some(request) = asked {
+         if let Some((expires, request)) = asked {
             // SAFETY: msg.payload is an owned host String.
-            unsafe { replace_host_string(&mut msg.payload, request.as_bytes(), installed) };
+            if !unsafe { replace_host_string(&mut msg.payload, request.as_bytes(), installed) } {
+               // The heartbeat goes out as it was, and Discord answers it.
+               ASKED
+                  .lock()
+                  .unwrap_or_else(PoisonError::into_inner)
+                  .push_front((expires, request));
+               return;
+            }
             // The client waits for an answer to the heartbeat it thinks it
             // sent, without which it reconnects.
             if let Ok(answer) = serde_json::to_string(&Request {
@@ -573,22 +601,23 @@ unsafe fn free_host_vec(vec: &mut RawVec, installed: &Installed) {
    vec.len = 0;
 }
 
-unsafe fn replace_host_string(vec: &mut RawVec, new_bytes: &[u8], installed: &Installed) {
+/// Puts `new_bytes` in `vec`. Whether there was room or memory for them.
+unsafe fn replace_host_string(vec: &mut RawVec, new_bytes: &[u8], installed: &Installed) -> bool {
    if new_bytes.len() <= vec.cap && !vec.ptr.is_null() {
       // SAFETY: existing host allocation has enough capacity.
       unsafe { ptr::copy_nonoverlapping(new_bytes.as_ptr(), vec.ptr, new_bytes.len()) };
       vec.len = new_bytes.len();
-      return;
+      return true;
    }
    let (Some(alloc), Some(dealloc)) = (installed.host_alloc, installed.host_dealloc) else {
       log::warn!("gateway.onSend: cannot grow outgoing payload without host allocator");
-      return;
+      return false;
    };
    let new_len = new_bytes.len();
    // SAFETY: host __rust_alloc(new_len, 1).
    let new_ptr = unsafe { alloc(new_len, 1) };
    if new_ptr.is_null() {
-      return;
+      return false;
    }
    // SAFETY: freshly allocated buffer of new_len bytes.
    unsafe { ptr::copy_nonoverlapping(new_bytes.as_ptr(), new_ptr, new_len) };
@@ -599,5 +628,6 @@ unsafe fn replace_host_string(vec: &mut RawVec, new_bytes: &[u8], installed: &In
    vec.cap = new_len;
    vec.ptr = new_ptr;
    vec.len = new_len;
+   true
 }
 

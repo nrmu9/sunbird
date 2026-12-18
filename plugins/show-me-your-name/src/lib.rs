@@ -630,8 +630,9 @@ async fn read_once() {
    });
 }
 
-/// Notes the names of `message`'s author, and returns who it is.
-fn author(message: &Message) -> Option<u64> {
+/// Notes the names of `message`'s author, and returns who it is. An `older`
+/// message, like one replied to, may hold names changed since.
+fn author(message: &Message, older: bool) -> Option<u64> {
    let json = message.json();
    if json
       .get("webhook_id")
@@ -646,7 +647,11 @@ fn author(message: &Message) -> Option<u64> {
       username: author.get("username")?.text()?,
       display:  author.get("global_name").and_then(|name| name.text()),
    };
-   STATE.with_borrow_mut(|state| keep(&mut state.names, user, names));
+   STATE.with_borrow_mut(|state| {
+      if !older || !state.names.contains_key(&user) {
+         keep(&mut state.names, user, names);
+      }
+   });
    Some(user)
 }
 
@@ -672,10 +677,10 @@ async fn load_message(id: u64) -> Option<()> {
       (None, Some(replied)) => find_message(replied).await,
       (replied, _) => replied,
    };
-   let author = author(&message);
+   let author = author(&message, false);
    let reply = replied
       .as_ref()
-      .and_then(self::author)
+      .and_then(|replied| self::author(replied, true))
       .map(|user| (user, mentions(&message, user)));
    let people = [author, reply.map(|(user, _)| user)];
    let mut waiting = Vec::new();
@@ -848,7 +853,11 @@ impl Plugin for ShowMeYourName {
             _ => (Kind::Message, state.messages.contains_key(&id)),
          };
          // Names a message brought do not say the lists' tables were read.
-         let read = kind == Kind::Message || state.nicked.is_some();
+         let read = match tag {
+            Hook::MemberList => state.nicked.is_some(),
+            Hook::DmList => state.friends.is_some(),
+            _ => true,
+         };
          if !known || !read {
             if state.loading.insert((kind, id)) {
                defer(tag.into(), id);

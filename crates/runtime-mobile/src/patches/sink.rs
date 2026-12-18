@@ -434,10 +434,15 @@ impl Patches {
          }
       }
       for (id, (kind, _)) in created {
-         if **kind == ViewKind::Sheet
-            && let Some(parent) = self.place(Target::ChannelAction, *id, mine)
-         {
-            touched.insert(parent);
+         if **kind == ViewKind::Sheet {
+            self
+               .anchors
+               .entry(Target::ChannelAction)
+               .or_default()
+               .insert(*id);
+            if let Some(parent) = self.place(Target::ChannelAction, *id, mine) {
+               touched.insert(parent);
+            }
          }
       }
    }

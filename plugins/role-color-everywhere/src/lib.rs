@@ -123,7 +123,7 @@ impl Options {
 struct RoleColorEverywhere;
 
 #[sunbird_sdk::plugin(
-   platform: "desktop",
+   platform: ["windows-x86_64", "linux-x86_64"],
    settings: Options,
    grants: [],
    description: "Adds the top role color anywhere possible",

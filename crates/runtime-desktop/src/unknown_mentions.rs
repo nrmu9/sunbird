@@ -48,20 +48,24 @@ type PushFn =
 type LayOutFn = unsafe extern "C" fn(usize, usize, usize, usize, usize) -> usize;
 
 struct Hooked {
-   placeholder: PlaceholderFn,
-   push:        PushFn,
    /// The `kind` of a user's placeholder.
-   kind:        u8,
+   kind:  u8,
    /// Where a link keeps the user's id.
-   user:        usize,
-   lay_out:     LayOutFn,
+   user:  usize,
    /// `size_of::<StyledText>()`.
-   text:        usize,
-   moves:       MouseMove,
+   text:  usize,
+   moves: MouseMove,
 }
 
+/// Set once all three hooks are in. One that went in stays when another fails,
+/// so each keeps its original on its own.
 static HOOKED: OnceLock<Hooked> = OnceLock::new();
+static PLACEHOLDER: OnceLock<PlaceholderFn> = OnceLock::new();
+static PUSH: OnceLock<PushFn> = OnceLock::new();
+static LAY_OUT: OnceLock<LayOutFn> = OnceLock::new();
 static HOVERS: AtomicBool = AtomicBool::new(false);
+/// Whether the hovers went on since the last mouse move.
+static AGAIN: AtomicBool = AtomicBool::new(false);
 
 /// Everyone written as `<@id>` since the hovers went on, so a message that
 /// only says `<@id>` is not taken for a mention.
@@ -93,6 +97,7 @@ pub fn set_hovers(on: bool) -> Result<(), UiRefusal> {
       });
    }
    HOVERS.store(on, Ordering::Release);
+   AGAIN.store(on, Ordering::Release);
    if !on {
       written().clear();
    }
@@ -145,15 +150,17 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          "text layout hook failed",
       )
    };
-   let (Some(placeholder), Some(push), Some(lay_out)) = (placeholder, push, lay_out) else {
+   let hooked = [
+      placeholder.is_some_and(|original| PLACEHOLDER.set(original).is_ok()),
+      push.is_some_and(|original| PUSH.set(original).is_ok()),
+      lay_out.is_some_and(|original| LAY_OUT.set(original).is_ok()),
+   ];
+   if hooked != [true; 3] {
       return;
-   };
+   }
    let _ = HOOKED.set(Hooked {
-      placeholder,
-      push,
       kind: found.kind,
       user: found.user,
-      lay_out,
       text: text.size,
       moves,
    });
@@ -165,12 +172,9 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
 }
 
 unsafe extern "C" fn placeholder_detour(out: *mut c_void, kind: u8) -> *mut c_void {
-   let hooked = HOOKED
-      .get()
-      .expect("the detour only runs once HOOKED is set");
-   UNLOADED.set(kind == hooked.kind && hovering());
+   UNLOADED.set(hovering() && HOOKED.get().is_some_and(|hooked| kind == hooked.kind));
    // SAFETY: forwards the placeholder's own arguments.
-   unsafe { (hooked.placeholder)(out, kind) }
+   unsafe { (PLACEHOLDER.wait())(out, kind) }
 }
 
 unsafe extern "C" fn push_detour(
@@ -180,20 +184,19 @@ unsafe extern "C" fn push_detour(
    style: *const c_void,
    link: *const u8,
 ) -> *mut c_void {
-   let hooked = HOOKED
-      .get()
-      .expect("the detour only runs once HOOKED is set");
-   if !UNLOADED.take() || link.is_null() {
+   let push = PUSH.wait();
+   let hooked = HOOKED.get().filter(|_| UNLOADED.take() && !link.is_null());
+   let Some(hooked) = hooked else {
       // SAFETY: forwards the push's own arguments.
-      return unsafe { (hooked.push)(builder, text, len, style, link) };
-   }
+      return unsafe { push(builder, text, len, style, link) };
+   };
    // SAFETY: the renderer pushes the placeholder it just made with a live link
    // to the user, whose id the locator saw stored there.
    let user = unsafe { link.add(hooked.user).cast::<u64>().read_unaligned() };
    written().insert(user);
    let raw = format!("<@{user}>");
    // SAFETY: as above, and the push copies the text before it returns.
-   unsafe { (hooked.push)(builder, raw.as_ptr(), raw.len(), style, link) }
+   unsafe { push(builder, raw.as_ptr(), raw.len(), style, link) }
 }
 
 /// A mention as its text has it.
@@ -237,14 +240,16 @@ unsafe extern "C" fn lay_out_detour(
    window: usize,
    app: usize,
 ) -> usize {
-   let hooked = HOOKED.wait();
    let div = INSIDE.get();
-   if !div.is_null() && hovering() {
+   if let Some(hooked) = HOOKED.get()
+      && !div.is_null()
+      && hovering()
+   {
       // SAFETY: the live text Discord is laying out, inside the live `Div`.
       unsafe { listen(hooked, div, text) };
    }
    // SAFETY: forwards the layout's own arguments.
-   unsafe { (hooked.lay_out)(text, id, inspector, window, app) }
+   unsafe { (LAY_OUT.wait())(text, id, inspector, window, app) }
 }
 
 /// The user the `StyledText` at `text` mentions, when that is all it says and
@@ -327,6 +332,9 @@ unsafe fn moved(
 ) {
    let _ = std::panic::catch_unwind(|| {
       let before = PHASE.replace(phase);
+      if AGAIN.swap(false, Ordering::AcqRel) {
+         TOLD.set(0);
+      }
       if phase == crate::modal::PHASE_CAPTURE {
          if before != phase {
             UNDER.set(0);

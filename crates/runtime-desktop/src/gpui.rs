@@ -2742,6 +2742,7 @@ fn image_sized(
 ) -> Option<RawAnyElement> {
    let sym = SYMBOLS.get()?;
    let img = IMG.get()?;
+   let cover = if cover { Some(img.fit?) } else { None };
    let mut built = RawImg::zeroed();
    // SAFETY: `img()` builds into a buffer that fits an `Img` and copies
    // `source` into a string of its own. Where it takes `&mut App`, it gets the
@@ -2756,10 +2757,10 @@ fn image_sized(
          unsafe { new(&raw mut built, source.as_ptr(), source.len(), app) }
       },
    };
-   if cover {
+   if let Some(fit) = cover {
       // SAFETY: the `Img`'s `ObjectFit`, which the locator read off `img`
       // inside the `Img`'s size, under `IMG_CAP`.
-      unsafe { built.as_mut_ptr().add(img.fit?).write(locate::image::COVER) };
+      unsafe { built.as_mut_ptr().add(fit).write(locate::image::COVER) };
    }
    // SAFETY: the `Img`'s boxed `StyleRefinement`, at the offset decoded from
    // `Img` style setters, which the locator bounds by the `Img`'s size and

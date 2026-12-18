@@ -79,6 +79,6 @@ impl Patches {
          (HIDDEN, Value::Bool(true)),
          (prop!("opacity"), Value::F64(0.0)),
       ]);
-      queue(Job::PressNode(yes));
+      queue(Job::ConfirmDelete { yes, modal });
    }
 }

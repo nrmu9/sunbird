@@ -5358,7 +5358,7 @@ impl Tree<'_> {
                && self.listing == Listing::Details
                && let Some(icon) = icon
             {
-               return self.bare_icon(node, icon, label);
+               return self.bare_icon(node, icon, label, *disabled);
             }
             let drawn = (self.compact || icon.is_some() || *style == ButtonStyle::Pill)
                .then(|| {
@@ -5817,7 +5817,13 @@ impl Tree<'_> {
    /// An icon button drawn bare, as Vencord's info icons are: 24px in
    /// Discord's `interactive-muted`, and `interactive-icon-active` under the
    /// pointer, with `label` on hover.
-   fn bare_icon(&self, node: &PageNode, icon: &IconSpec, label: &str) -> Option<RawDiv> {
+   fn bare_icon(
+      &self,
+      node: &PageNode,
+      icon: &IconSpec,
+      label: &str,
+      disabled: bool,
+   ) -> Option<RawDiv> {
       let path = crate::icons::path(icon)?;
       let glyph = |name: &str, alpha: f32| {
          let mut svg = gpui::svg_any(path, gpui_px(24.0), theme_color(name, alpha))?;
@@ -5838,7 +5844,9 @@ impl Tree<'_> {
       }
       let mut cell = gpui::push_div(glyph("interactive-muted", 0.5)?, lit);
       gpui::style_div(&mut cell, |s| s.float(s.at.flex_shrink, 0.0));
-      gpui::pointing(&mut cell);
+      if !disabled {
+         cell = self.pressed(cell, node);
+      }
       let mut tip = crate::composer::buttons::with_tooltip(cell, &self.id(node), label)?;
       let mut wrap = gpui::raw_div()?;
       gpui::push_any(&mut wrap, &mut tip).then_some(wrap)

@@ -198,7 +198,7 @@ fn take_down(owned: Owned) {
 }
 
 /// Where phones draw `decoration`, if they do.
-const fn decorated(decoration: Decoration) -> Option<Target> {
+pub const fn decorated(decoration: Decoration) -> Option<Target> {
    match decoration {
       Decoration::MessageContent | Decoration::MessageContentMarkup => Some(Target::Content),
       Decoration::MessageHeader => Some(Target::Timestamp),

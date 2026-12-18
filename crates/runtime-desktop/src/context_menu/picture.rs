@@ -122,7 +122,12 @@ struct Track {
    /// What the plugin last asked for, and what it was told since.
    given:    String,
    reported: VecDeque<String>,
+   /// The range and decimals the state has.
+   range:    Option<(f64, f64, u32)>,
 }
+
+/// Values a plugin was told that it has yet to ask for, oldest first.
+const MAX_REPORTED: usize = 32;
 
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    let join = match crate::located::IMAGE_MENU.get(ix) {
@@ -351,10 +356,13 @@ unsafe fn track(row: &WasmImageRow, app: *mut c_void) -> Option<RawSlider> {
          seen: None,
          given: String::new(),
          reported: VecDeque::new(),
+         range: None,
       })
    };
    let Track { entity, seen, .. } = *track;
-   let asked = follows(&mut track.given, &mut track.reported, &given.to_string());
+   let range = Some((min, max, decimals));
+   let ranged = track.range.replace((min, max, decimals)) != range;
+   let asked = follows(&mut track.given, &mut track.reported, &given.to_string()) || ranged;
    // SAFETY: the caller's live `app`, which the entity came from.
    let held = unsafe { slider_value(app, &entity) }.filter(|_| !asked && seen.is_some());
    if let Some(held) = held {
@@ -435,7 +443,7 @@ fn pass(events: &mpsc::Receiver<(String, ImageRowEvent)>) {
       while let ImageRowEvent::Slid(_) = last.1
          && let Ok(next) = events.recv_timeout(REST)
       {
-         if next.0 != last.0 {
+         if next.0 != last.0 || !matches!(next.1, ImageRowEvent::Slid(_)) {
             tell(&last.0, last.1);
          }
          last = next;
@@ -446,12 +454,20 @@ fn pass(events: &mpsc::Receiver<(String, ImageRowEvent)>) {
 
 fn tell(key: &str, event: ImageRowEvent) {
    let Some(row) = current(key) else { return };
+   // Its menu may still show the control the plugin has replaced since.
+   if matches!(event, ImageRowEvent::Slid(_)) != matches!(row.control, ImageControl::Slider { .. })
+   {
+      return;
+   }
    if let ImageRowEvent::Slid(value) = event
       && let Some(track) = TRACKS
          .lock()
          .unwrap_or_else(PoisonError::into_inner)
          .get_mut(key)
    {
+      if track.reported.len() >= MAX_REPORTED {
+         track.reported.pop_front();
+      }
       track.reported.push_back(value.to_string());
    }
    phoenix_runtime::wasm_image_row(row.id, event);

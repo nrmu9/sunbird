@@ -622,14 +622,13 @@ impl Discord {
       permissions: &'static str,
    ) -> u64 {
       let id = self.next();
-      if let Some(server) = self.server(server) {
-         server.roles.push(Role {
-            position: u32::try_from(server.roles.len() + 1).unwrap_or(u32::MAX),
-            color,
-            hoist: true,
-            ..Role::new(id, name, permissions)
-         });
-      }
+      let server = self.server(server).expect("the role's server exists");
+      server.roles.push(Role {
+         position: u32::try_from(server.roles.len() + 1).unwrap_or(u32::MAX),
+         color,
+         hoist: true,
+         ..Role::new(id, name, permissions)
+      });
       id
    }
 
@@ -1512,11 +1511,16 @@ impl Discord {
    pub fn reactors_reply(&self, id: u64, emoji: &str) -> Option<Vec<u8>> {
       let said = self.said.iter().find(|said| said.id == id)?;
       let (_, users) = said.reacted.iter().find(|(name, _)| {
-         let bytes = emoji
-            .split('%')
-            .skip(1)
-            .map(|byte| u8::from_str_radix(byte, 16).ok());
-         bytes.eq(name.bytes().map(Some))
+         let mut parts = emoji.split('%');
+         let mut bytes = parts.next().unwrap_or_default().as_bytes().to_vec();
+         for part in parts {
+            let escaped = part
+               .get(..2)
+               .and_then(|byte| u8::from_str_radix(byte, 16).ok());
+            bytes.extend(escaped);
+            bytes.extend(part.bytes().skip(2));
+         }
+         bytes == name.as_bytes()
       })?;
       let users = users
          .iter()

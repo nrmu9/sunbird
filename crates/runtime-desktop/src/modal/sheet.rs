@@ -95,7 +95,11 @@ impl Tree<'_> {
          );
       });
       let mut top = gpui::v_stack(0.0)?;
-      for part in &header.children {
+      let parts = match header.children.as_slice() {
+         [] => std::slice::from_ref(header),
+         parts => parts,
+      };
+      for part in parts {
          let drawn = tree.build(part)?;
          if matches!(part.kind, PageKind::Tabs { .. }) {
             sheet = gpui::push_div(sheet, drawn);

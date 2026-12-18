@@ -2089,7 +2089,8 @@ impl Platform for Desktop {
 
    fn supports_decoration(&self, decoration: Decoration) -> Result<(), UiRefusal> {
       if decoration == Decoration::TimeoutTooltip && !headers::has_timeout_icon()
-         || decoration == Decoration::MessageEdits && !edits::installed()
+         || decoration == Decoration::MessageEdits
+            && !(edits::installed() && accessories::tints_body())
          || decoration == Decoration::MessageToolbar
             && !context_menu::supports(MenuTarget::MessageToolbar)
          || decoration == Decoration::MessageMedia && !elements::grays()

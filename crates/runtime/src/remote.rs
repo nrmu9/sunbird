@@ -336,8 +336,8 @@ fn shell_port() -> u16 {
    *PORT.get_or_init(|| {
       std::env::var("SUNBIRD_DEBUG_PORT")
          .ok()
-         .and_then(|port| port.parse().ok())
-         .unwrap_or(4242)
+         .and_then(|port| port.parse::<std::num::NonZeroU16>().ok())
+         .map_or(4242, std::num::NonZeroU16::get)
    })
 }
 const TOKEN_COOKIE: &str = "sunbird_token";

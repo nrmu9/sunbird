@@ -576,20 +576,9 @@ impl Platform for Mobile {
    }
 
    fn supports_decoration(&self, decoration: Decoration) -> Result<(), UiRefusal> {
-      if matches!(
-         decoration,
-         Decoration::TimeoutTooltip
-            | Decoration::MessageEdits
-            | Decoration::MessageRow
-            | Decoration::MessageToolbar
-            | Decoration::MessageMedia
-            | Decoration::MessageNote
-            | Decoration::AuthorText
-            | Decoration::ReplyAuthorText
-      ) {
-         return Err(UiRefusal::NotOnThisPlatform);
-      }
-      Ok(())
+      patches::wasm::decorated(decoration)
+         .map(drop)
+         .ok_or(UiRefusal::NotOnThisPlatform)
    }
 
    fn decorator_added(&self, decorator: &WasmDecorator) {

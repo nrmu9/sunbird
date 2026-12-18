@@ -410,7 +410,11 @@ pub unsafe fn input(event: *mut u8) -> Input {
       let up = f64::from(x + y) * if unit == 1 { NOTCH / LINES } else { 1.0 };
       wheeled(-up, shift);
       return Input::Drop;
-   } else if tag == at.up.tag && let_go() {
+   } else if tag == at.up.tag
+      // SAFETY: as above, the release's button, laid out as a press's.
+      && unsafe { event.add(at.up.position + BUTTON).read() } == LEFT
+      && let_go()
+   {
       let was = point(at.up.position);
       // SAFETY: as above, the position of the event the dispatcher owns.
       unsafe {

@@ -518,6 +518,11 @@ impl Guest {
    ) -> Result<Resource<Mounted>, ui::UiError> {
       let footer = footer.map(|footer| self.free_tree(footer)).transpose()?;
       let header = header.map(|header| self.free_tree(header)).transpose()?;
+      if let (Some(footer), Some(header)) = (&footer, &header)
+         && Arc::ptr_eq(footer, header)
+      {
+         return Err(ui::UiError::WrongKind);
+      }
       let shown = Dialog {
          subtitle: dialog.subtitle,
          size: dialog.size.into(),

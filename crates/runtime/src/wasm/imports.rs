@@ -611,7 +611,14 @@ impl settings::Host for Guest {
       let taken = lock(&self.plugin.specs)
          .iter()
          .find(|spec| spec.key == key)
-         .and_then(|spec| crate::plugin_list::accept(&setting_of(spec, None).control, &value));
+         .and_then(|spec| {
+            match (setting_of(spec, None).control, &value) {
+               // `accept` also takes plugin lists from others, which hold no
+               // secrets.
+               (Control::Secret(_), Chosen::Text(_)) => Some(value),
+               (control, value) => crate::plugin_list::accept(&control, value),
+            }
+         });
       let Some(value) = taken else {
          return false;
       };

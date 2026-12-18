@@ -304,7 +304,11 @@ pub fn supported() -> bool {
 
 /// Whether the `Div` layout hook is wanted with no rule in effect.
 fn laying_out() -> bool {
-   inspecting() || crate::edits::clicking() || crate::unknown_mentions::hovering() || lensing()
+   supported()
+      && (inspecting()
+         || crate::edits::clicking()
+         || crate::unknown_mentions::hovering()
+         || lensing())
 }
 
 /// Whether this build's pictures can be gray.

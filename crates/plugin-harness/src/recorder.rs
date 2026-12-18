@@ -539,7 +539,9 @@ impl Platform for Recorder {
          String::from_utf8_lossy(&body)
       ));
       let request = Api::parse(method, path, &body).ok_or(DiscordError::Unsupported)?;
+      let once = |state: &State| state.once.iter().any(|(known, _)| *known == request);
       let read = match request {
+         _ if self.with(|state| once(state)) => None,
          Api::FavoriteGifs => Some(self.with(|state| state.discord.favorites_reply())),
          Api::ServerCounts => Some(self.with(|state| state.discord.counted_reply())),
          Api::Sessions => Some(self.with(|state| state.discord.sessions_reply())),
@@ -712,21 +714,21 @@ impl Platform for Recorder {
 
    fn supports_decoration(&self, decoration: Decoration) -> Result<(), UiRefusal> {
       self.with(|state| {
-         if matches!(
-            decoration,
+         match decoration {
             Decoration::TimeoutTooltip
-               | Decoration::MessageEdits
-               | Decoration::MessageRow
-               | Decoration::MessageToolbar
-               | Decoration::MessageMedia
-               | Decoration::MessageNote
-               | Decoration::AuthorText
-               | Decoration::ReplyAuthorText
-         ) && !state.host.desktop()
-         {
-            return Err(UiRefusal::NotOnThisPlatform);
+            | Decoration::MessageEdits
+            | Decoration::MessageToolbar
+            | Decoration::MessageMedia
+            | Decoration::AuthorText
+            | Decoration::ReplyAuthorText => state.host.x86_desktop_ui(),
+            Decoration::MessageRow
+            | Decoration::MessageNote
+            | Decoration::MessageText
+            | Decoration::ChannelStart
+            | Decoration::ChannelEnd
+            | Decoration::ServerTooltip => state.host.desktop_ui(),
+            _ => Ok(()),
          }
-         Ok(())
       })
    }
 
@@ -806,7 +808,7 @@ impl Platform for Recorder {
    }
 
    fn fold_added(&self, fold: MessageFold) -> Result<(), UiRefusal> {
-      self.asked(format!("fold_added {fold:?}"), Host::desktop_ui)?;
+      self.asked(format!("fold_added {fold:?}"), Host::x86_desktop_ui)?;
       self.keep(format!("fold {}", fold.id));
       self.with(|state| state.folds.push((fold, Vec::new())));
       Ok(())
@@ -869,7 +871,10 @@ impl Platform for Recorder {
    fn action_removed(&self, action: &WasmAction) {
       record(format!("action_removed {action:?}"));
       self.free(&format!("action {}", action.id));
-      self.with(|state| state.actions.retain(|(_, _, id)| *id != action.id));
+      self.with(|state| {
+         state.actions.retain(|(_, _, id)| *id != action.id);
+         state.places.remove(&action.id);
+      });
    }
 
    fn gif_action_removed(&self, action: &WasmGifAction) {
@@ -988,7 +993,7 @@ impl Platform for Recorder {
    }
 
    fn edited_clicks(&self, on: bool) -> Result<(), UiRefusal> {
-      self.asked(format!("edited_clicks {on:?}"), Host::desktop_ui)?;
+      self.asked(format!("edited_clicks {on:?}"), Host::x86_desktop_ui)?;
       self.set("edited clicks".to_owned(), on);
       Ok(())
    }
@@ -1005,7 +1010,7 @@ impl Platform for Recorder {
             if lens.nearest && !matches!(host, Host::Windows) {
                return Err(UiRefusal::NotOnThisPlatform);
             }
-            host.desktop_ui()
+            host.x86_desktop_ui()
          })?;
       }
       self.set("image lens".to_owned(), lens.is_some());
@@ -1014,7 +1019,7 @@ impl Platform for Recorder {
    }
 
    fn image_row_added(&self, row: &WasmImageRow) -> Result<(), UiRefusal> {
-      self.asked(format!("image_row_added {row:?}"), Host::desktop_ui)?;
+      self.asked(format!("image_row_added {row:?}"), Host::x86_desktop_ui)?;
       self.set(format!("image row {}", row.id), true);
       self.with(|state| state.image.push(row.clone()));
       Ok(())

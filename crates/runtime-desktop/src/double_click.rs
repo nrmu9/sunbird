@@ -278,9 +278,14 @@ pub mod pane {
       }
    }
 
-   /// Whether double clicks run on the pane rather than through a menu.
-   pub fn ready() -> bool {
+   /// Whether a double click on `message` runs on its pane rather than
+   /// through a menu.
+   pub fn ready(message: u64) -> bool {
       COMMANDS.get().is_some()
+         && PANES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&message)
    }
 
    /// Notes the pane drawing `message`'s row, from `frames`: arguments the row
@@ -369,7 +374,7 @@ unsafe fn row_press(
 ) {
    let _ = std::panic::catch_unwind(|| {
       // Pressing a menu item needs the press before the row's own listener.
-      let phase_for = if pane::ready() {
+      let phase_for = if pane::ready(data as u64) {
          modal::PHASE_BUBBLE
       } else {
          modal::PHASE_CAPTURE

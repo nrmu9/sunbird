@@ -45,6 +45,9 @@ struct Fns {
 }
 
 static FNS: OnceLock<Fns> = OnceLock::new();
+/// Discord's own `node_new`, apart from [`FNS`] since its hook stays in when
+/// the other one fails.
+static NODE_NEW: OnceLock<NodeNewFn> = OnceLock::new();
 
 /// Whether a plugin asked for clicks on Discord's own "(edited)" mark, which
 /// the element layout hook then finds by its `edited-<message>` ID.
@@ -159,6 +162,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    }) else {
       return;
    };
+   let _ = NODE_NEW.set(orig);
    // SAFETY: as above; `child_node` takes two handles and returns one, as the
    // detour does.
    let Some(child_node) = (unsafe {
@@ -212,12 +216,9 @@ pub unsafe fn building<R>(message_id: u64, config: *mut c_void, build: impl FnOn
 }
 
 unsafe extern "C" fn node_new_detour() -> *mut c_void {
-   let Some(fns) = FNS.get() else {
-      return std::ptr::null_mut();
-   };
    // SAFETY: Discord's own `node_new`, which takes nothing.
-   let node = unsafe { (fns.new)() };
-   let Some((message_id, color)) = PENDING.take() else {
+   let node = unsafe { (NODE_NEW.wait())() };
+   let (Some(fns), Some((message_id, color))) = (FNS.get(), PENDING.take()) else {
       return node;
    };
    if node.is_null() {

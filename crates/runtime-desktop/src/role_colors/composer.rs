@@ -21,14 +21,15 @@ type Style = unsafe extern "C" fn(*mut c_void, *const RoleColor, bool, *mut c_vo
 type Convert = unsafe extern "C" fn(*mut RoleColor, u32, u32, *mut c_void) -> *mut RoleColor;
 
 struct Hook {
-   /// At rest, and under the pointer.
-   plain:   [Colors; 2],
    style:   Style,
    convert: Convert,
    _pill:   phoenix_hook::Observed,
 }
 
 static HOOK: OnceLock<Hook> = OnceLock::new();
+/// What the two calls went to, at rest and under the pointer. One stays hooked
+/// when the other fails.
+static PLAIN: [OnceLock<Colors>; 2] = [const { OnceLock::new() }; 2];
 
 thread_local! {
    /// The color of the user whose pill is being built.
@@ -54,20 +55,24 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          return;
       },
    };
-   let hook = |site, detour: Colors| {
-      // SAFETY: runs before Discord's threads; the detour has the ABI of both
-      // calls.
-      unsafe {
-         crate::hook_call::<Colors>(
-            image,
-            site,
-            detour as *const () as usize,
-            "role colors: message box mentions",
-         )
-      }
-   };
-   let [rest, hovered] = found.colors;
-   if let (Some(rest), Some(hovered)) = (hook(rest, rest_detour), hook(hovered, hovered_detour)) {
+   let hooked = [rest_detour as Colors, hovered_detour]
+      .into_iter()
+      .zip(found.colors)
+      .zip(&PLAIN)
+      .all(|((detour, site), plain)| {
+         // SAFETY: runs before Discord's threads; the detour has the ABI of
+         // both calls.
+         let original = unsafe {
+            crate::hook_call::<Colors>(
+               image,
+               site,
+               detour as *const () as usize,
+               "role colors: message box mentions",
+            )
+         };
+         original.is_some_and(|original| plain.set(original).is_ok())
+      });
+   if hooked {
       // SAFETY: the locator decoded what Discord's role pills pass to both.
       let (style, convert) = unsafe {
          (
@@ -76,7 +81,6 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          )
       };
       let _ = HOOK.set(Hook {
-         plain: [rest, hovered],
          style,
          convert,
          _pill: pill,
@@ -117,10 +121,9 @@ unsafe extern "C" fn hovered_detour(out: *mut c_void, cx: *mut c_void) -> *mut c
 
 unsafe fn colors(state: usize, out: *mut c_void, cx: *mut c_void) -> *mut c_void {
    const SOME: u32 = 1;
-   let hook = HOOK.wait();
-   let Some(rgb) = USER.get() else {
+   let (Some(hook), Some(rgb)) = (HOOK.get(), USER.get()) else {
       // SAFETY: the call's own arguments.
-      return unsafe { hook.plain[state](out, cx) };
+      return unsafe { (PLAIN[state].wait())(out, cx) };
    };
    let mut color = RoleColor::default();
    // SAFETY: what Discord's role pills do with a role's color, with the same

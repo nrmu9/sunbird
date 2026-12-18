@@ -372,7 +372,10 @@ type TranslateFn = unsafe extern "C" fn(
 ) -> *mut SharedString;
 
 /// The timeout icon's own builder, and the translate its tooltip calls.
-static TIMEOUT_ICON: OnceLock<(TimeoutIconFn, TranslateFn)> = OnceLock::new();
+static TIMEOUT_ICON: OnceLock<TimeoutIconFn> = OnceLock::new();
+/// What the tooltip's hook took the call from, which stays in when the icon's
+/// fails.
+static TIMEOUT_TEXT: OnceLock<TranslateFn> = OnceLock::new();
 
 std::thread_local! {
    /// The message whose timeout icon this thread is building.
@@ -405,6 +408,7 @@ pub fn install_timeout_icon(image: &Image<'static>, ix: &crate::located::LazyInd
       ) else {
          return;
       };
+      let _ = TIMEOUT_TEXT.set(translate);
       let Some(build) = crate::hook::<TimeoutIconFn>(
          image,
          icon.build,
@@ -413,14 +417,12 @@ pub fn install_timeout_icon(image: &Image<'static>, ix: &crate::located::LazyInd
       ) else {
          return;
       };
-      let _ = TIMEOUT_ICON.set((build, translate));
+      let _ = TIMEOUT_ICON.set(build);
    }
 }
 
 unsafe extern "C" fn timeout_icon_detour(message: u64, a1: usize, a2: usize, a3: usize) -> usize {
-   let Some((build, _)) = TIMEOUT_ICON.get() else {
-      return 0;
-   };
+   let build = TIMEOUT_ICON.wait();
    let held = TIMED_OUT.replace(message);
    // SAFETY: forwards the builder's own arguments.
    let icon = unsafe { build(message, a1, a2, a3) };
@@ -436,9 +438,6 @@ unsafe extern "C" fn timeout_text_detour(
    hash: u64,
    default: *const c_void,
 ) -> *mut SharedString {
-   let Some((_, translate)) = TIMEOUT_ICON.get() else {
-      return out;
-   };
    let text = std::panic::catch_unwind(|| accessories::timeout_text(TIMED_OUT.get()));
    if let Ok(Some(text)) = text {
       // SAFETY: `out` is the caller's slot for the text, which drops it.
@@ -446,7 +445,7 @@ unsafe extern "C" fn timeout_text_detour(
       return out;
    }
    // SAFETY: forwards translate's own arguments.
-   unsafe { translate(out, key, key_len, hash, default) }
+   unsafe { (TIMEOUT_TEXT.wait())(out, key, key_len, hash, default) }
 }
 
 /// The symbols, the call adding the name in each header builder, what the

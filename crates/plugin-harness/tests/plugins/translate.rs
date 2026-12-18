@@ -446,3 +446,14 @@ scenario!(picks_languages_from_a_list, |app| {
       assert_eq!(app.send("hello").as_deref(), Some("hola"));
    }
 });
+
+scenario!(translates_between_the_two_chinese_scripts, |app| {
+   app.setting("target").text("zh-TW");
+   google(app, "語言", "zh-CN");
+   app.action().press(&Message::new(900).saying("语言"));
+   assert_eq!(under(app, 900), translated(app, "語言", "zh-CN"));
+
+   google(app, "語言文字", "zh-TW");
+   app.action().press(&Message::new(901).saying("語言"));
+   assert_eq!(under(app, 901), already_in(app, "zh-TW"));
+});

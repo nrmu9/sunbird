@@ -4,13 +4,19 @@ use phoenix_runtime::Decoration;
 use plugin_harness::{
    App,
    Event,
+   Host,
    Message,
    scenario,
 };
 
-/// What the timeout icon's tooltip says, or the header on phones.
+/// Whether `app` is a client whose timeout icon is hooked.
+fn on_icon(app: &App) -> bool {
+   matches!(app.host(), Host::Linux | Host::Windows)
+}
+
+/// What the timeout icon's tooltip says, or the header where it can't.
 fn shown(app: &App, message: u64) -> Vec<String> {
-   let place = if app.host().desktop() {
+   let place = if on_icon(app) {
       Decoration::TimeoutTooltip
    } else {
       Decoration::MessageHeader
@@ -118,7 +124,7 @@ scenario!(reads_the_author_of_an_edited_message, |app| {
 });
 
 scenario!(words_the_icons_tooltip, |app| {
-   if !app.host().desktop() {
+   if !on_icon(app) {
       return;
    }
    let server = app.server();
@@ -139,4 +145,15 @@ scenario!(words_the_icons_tooltip, |app| {
    app.setting("displayStyle").pick("inline");
    assert_eq!(shown(app, 900), [""; 0]);
    assert_eq!(app.decorations(Decoration::MessageHeader, 900).len(), 1);
+});
+
+scenario!(reads_a_message_from_the_channels_history, |app| {
+   let server = app.server();
+   let user = app.user();
+   server
+      .member(user)
+      .time_out_until("2099-01-01T00:00:00.000000+00:00");
+
+   let message = server.channel().says(user, "hello");
+   assert_eq!(shown(app, message).len(), 1);
 });

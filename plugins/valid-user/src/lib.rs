@@ -527,7 +527,12 @@ async fn hovered() {
             sleep(after).await;
             STATE.with_borrow_mut(|state| state.hover.ask(id));
          },
-         Err(_) => {},
+         Err((status, _)) => {
+            write(
+               Level::Warn,
+               &format!("Discord answered {status} for a mentioned user"),
+            );
+         },
       }
       sleep(PAUSE).await;
    }
@@ -689,10 +694,14 @@ impl Plugin for ValidUser {
          STATE.with_borrow_mut(|state| {
             let text = user.as_ref().map(|user| user.to_text());
             let known = state.learn(user, &Account::default());
-            if state.hover.on
-               && let (Some(text), Some(id)) = (text, known.and_then(|user| user.id.parse().ok()))
-            {
-               load(id, &text);
+            let id = known.and_then(|user| user.id.parse().ok());
+            if let (Some(text), Some(id)) = (text, id) {
+               if state.hover.on {
+                  load(id, &text);
+               }
+               if let Some(fetched) = state.hover.fetched.get_mut(&id) {
+                  *fetched = text;
+               }
             }
          });
          return None;
