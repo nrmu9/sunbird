@@ -603,6 +603,13 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    }
 }
 
+/// Whether a request can wait for a hook, which takes polling its response.
+pub fn holds_requests() -> bool {
+   INSTALLED
+      .get()
+      .is_some_and(|installed| installed.poll.is_some())
+}
+
 /// # Safety
 ///
 /// Reads a live `RawVec` (Rust `String`) owned by the host.

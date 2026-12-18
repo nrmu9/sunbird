@@ -1431,7 +1431,7 @@ impl Platform for Desktop {
       unknown_mentions::set_hovers(on)
    }
 
-   fn image_lens(&self, lens: Option<ImageLens>) -> Result<(), UiRefusal> {
+   fn image_lens(&self, lens: Option<(u64, ImageLens)>) -> Result<(), UiRefusal> {
       #[cfg(x86_desktop)]
       return elements::lens::set(lens);
       #[cfg(not(x86_desktop))]
@@ -2110,7 +2110,9 @@ impl Platform for Desktop {
    }
 
    fn holds_sends(&self) -> Result<(), UiRefusal> {
-      Ok(())
+      discord::holds_requests()
+         .then_some(())
+         .ok_or(UiRefusal::NotFoundInThisBuild)
    }
 
    fn show_tooltip(&self, id: u64, text: &str, time: Duration) -> Result<(), UiRefusal> {

@@ -460,9 +460,22 @@ fn pass(events: &mpsc::Receiver<(String, ImageRowEvent)>) {
 
 fn tell(key: &str, event: ImageRowEvent) {
    let Some(row) = current(key) else { return };
-   // Its menu may still show the control the plugin has replaced since.
-   if matches!(event, ImageRowEvent::Slid(_)) != matches!(row.control, ImageControl::Slider { .. })
-   {
+   // Its menu may still show the control the plugin has replaced since, or a
+   // drag may have rested after its range was.
+   let stands = match (&event, &row.control) {
+      (
+         ImageRowEvent::Slid(value),
+         &ImageControl::Slider {
+            min, max, decimals, ..
+         },
+      ) => {
+         let end = |end| rounded(single(end), decimals);
+         (end(min)..=end(max)).contains(value)
+      },
+      (ImageRowEvent::Slid(_), _) | (_, ImageControl::Slider { .. }) => false,
+      _ => true,
+   };
+   if !stands {
       return;
    }
    if let ImageRowEvent::Slid(value) = event

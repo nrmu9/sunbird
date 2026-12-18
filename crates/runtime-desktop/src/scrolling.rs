@@ -122,7 +122,6 @@ impl Handle {
 /// A pane's scrollbar between frames.
 #[derive(Clone, Copy)]
 struct Bar {
-   page:    u64,
    handle:  Handle,
    /// The nodes last drawn in it, whose height GPUI knows a frame later.
    content: u64,
@@ -134,7 +133,7 @@ struct Bar {
 struct Bars {
    /// By box id, so GPUI's element state keeps reading the same handle.
    open: HashMap<String, Bar>,
-   /// Those of closed pages, for the next ones.
+   /// Those of closed pages, which the next boxes take.
    free: Vec<Handle>,
 }
 
@@ -168,13 +167,25 @@ fn thumb(height: f32, offset: f32, range: f32) -> Option<Thumb> {
    })
 }
 
-/// Tracks `div`, the `height` tall scrolling box `id` on `page` holding
-/// `nodes`, follows a drag of its thumb, and returns where to draw that.
-/// Runs each frame the box is built, with that frame's `window` and `app`.
+/// Hands the handles of the boxes whose ids start with `prefix` to the ones
+/// drawn next.
+pub fn recycle(prefix: &str) {
+   let mut bars = bars();
+   let closed = bars
+      .open
+      .extract_if(|id, _| id.starts_with(prefix))
+      .map(|(_, bar)| bar.handle)
+      .collect::<Vec<_>>();
+   bars.free.extend(closed);
+   drop(bars);
+}
+
+/// Tracks `div`, the `height` tall scrolling box `id` holding `nodes`, follows
+/// a drag of its thumb, and returns where to draw that. Runs each frame the box
+/// is built, with that frame's `window` and `app`.
 pub fn attach(
    div: &mut RawDiv,
    id: &str,
-   page: u64,
    nodes: &[PageNode],
    height: f32,
    window: *mut c_void,
@@ -183,18 +194,11 @@ pub fn attach(
    let mut bars = bars();
    let Bars { open, free } = &mut *bars;
    if !open.contains_key(id) {
-      // Only the open page's boxes are drawn again.
-      free.extend(
-         open
-            .extract_if(|_, bar| bar.page != page)
-            .map(|(_, bar)| bar.handle),
-      );
       let handle = free.pop().map_or_else(Handle::new, |handle| {
          handle.scroll_to([0.0, 0.0]);
          Some(handle)
       })?;
       open.insert(id.to_owned(), Bar {
-         page,
          handle,
          content: 0,
          drag: None,

@@ -84,9 +84,11 @@ const LEFT: usize = 3;
 /// The menu open over a page: its node, and where it was right-clicked.
 #[derive(Clone, Copy)]
 struct OpenMenu {
-   page: u64,
-   node: u32,
-   at:   (f32, f32),
+   page:    u64,
+   node:    u32,
+   at:      (f32, f32),
+   /// Whether the page is drawn outside the modal.
+   outside: bool,
 }
 
 static OPEN: Mutex<Option<OpenMenu>> = Mutex::new(None);
@@ -131,7 +133,7 @@ pub(super) fn take_menu(outside: bool) -> Option<RawDiv> {
       let _ = OPEN
          .lock()
          .unwrap_or_else(PoisonError::into_inner)
-         .take_if(|menu| super::is_outside_modal(menu.page) == outside);
+         .take_if(|menu| menu.outside == outside);
    }
    drawn
 }
@@ -326,15 +328,7 @@ impl Tree<'_> {
       nodes: &[PageNode],
       height: f32,
    ) -> Option<RawDiv> {
-      let thumb = scrolling::attach(
-         &mut inner,
-         id,
-         self.page,
-         nodes,
-         height,
-         self.window,
-         self.app,
-      );
+      let thumb = scrolling::attach(&mut inner, id, nodes, height, self.window, self.app);
       let outer = gpui::push_div(gpui::raw_div()?, inner);
       let Some(thumb) = thumb else {
          return Some(outer);
@@ -368,12 +362,14 @@ impl Tree<'_> {
          return Some(wrap);
       }
       let (page, key) = (self.page, node.key);
+      let outside = super::draws_outside_modal();
       let action = register_modal_action(ModalAction::PageButton(Arc::new(move || {
          if let Some((at, _)) = PRESS.take() {
             set_menu(Some(OpenMenu {
                page,
                node: key,
                at,
+               outside,
             }));
          }
       })));

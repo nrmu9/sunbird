@@ -677,7 +677,10 @@ async fn load_message(id: u64) -> Option<()> {
       (None, Some(replied)) => find_message(replied).await,
       (replied, _) => replied,
    };
-   let author = author(&message, false);
+   // One read before comes back for a name forgotten since, and may hold an
+   // older one than the rest were heard with.
+   let again = STATE.with_borrow(|state| state.messages.contains_key(&id));
+   let author = author(&message, again);
    let reply = replied
       .as_ref()
       .and_then(|replied| self::author(replied, true))

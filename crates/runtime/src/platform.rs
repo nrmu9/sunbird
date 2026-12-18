@@ -1564,8 +1564,8 @@ pub trait Platform: Sync {
 
    /// Magnifies the media viewer's picture under the pointer while it is
    /// pressed, or stops. The zoom and size a press ends with reach
-   /// [`crate::wasm_lens_changed`].
-   fn image_lens(&self, _lens: Option<ImageLens>) -> Result<(), UiRefusal> {
+   /// [`crate::wasm_lens_changed`] with the id that came with its lens.
+   fn image_lens(&self, _lens: Option<(u64, ImageLens)>) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }
 

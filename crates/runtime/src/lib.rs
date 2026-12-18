@@ -820,10 +820,10 @@ pub fn wasm_note_press(decorator: u64, message: u64, link: u32) {
    wasm::decorations::note_pressed(decorator, message, link);
 }
 
-/// Tells the wasm plugin whose image lens shows what zoom and size a press
+/// Tells the wasm plugin behind image lens `id` what zoom and size a press
 /// ended with, if it changed either.
-pub fn wasm_lens_changed(zoom: f64, size: f64) {
-   wasm::actions::lens_changed(zoom, size);
+pub fn wasm_lens_changed(id: u64, zoom: f64, size: f64) {
+   wasm::actions::lens_changed(id, zoom, size);
 }
 
 /// Passes what the user did with row `id` of the media viewer's picture menu

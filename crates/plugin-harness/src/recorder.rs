@@ -144,7 +144,7 @@ struct State {
    /// The keys the user holds down.
    held:     HeldKeys,
    /// The lens over the media viewer's picture.
-   lens:     Option<ImageLens>,
+   lens:     Option<(u64, ImageLens)>,
    /// The rows in the menu on it.
    image:    Vec<WasmImageRow>,
    discord:  Discord,
@@ -436,7 +436,7 @@ impl Recorder {
       })
    }
 
-   pub fn lens(&self) -> Option<ImageLens> {
+   pub fn lens(&self) -> Option<(u64, ImageLens)> {
       self.with(|state| state.lens)
    }
 
@@ -1004,8 +1004,8 @@ impl Platform for Recorder {
       Ok(())
    }
 
-   fn image_lens(&self, lens: Option<ImageLens>) -> Result<(), UiRefusal> {
-      if let Some(lens) = lens {
+   fn image_lens(&self, lens: Option<(u64, ImageLens)>) -> Result<(), UiRefusal> {
+      if let Some((_, lens)) = lens {
          self.asked(format!("image_lens {lens:?}"), |host| {
             if lens.nearest && !matches!(host, Host::Windows) {
                return Err(UiRefusal::NotOnThisPlatform);

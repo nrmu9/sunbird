@@ -667,11 +667,13 @@ impl Flushed {
       let lensing = lensing();
       let lit = LIT_CHANGED.swap(false, Ordering::AcqRel);
       if same {
+         // The viewer is drawn already when its lens comes or goes.
+         let lens_changed = lensing != self.lensing;
          if (recording, graying, lensing) != (self.recording, self.graying, self.lensing) {
             (self.recording, self.graying, self.lensing) = (recording, graying, lensing);
             sync(sheet(|_| true).as_deref().map(Deref::deref));
          }
-         return fonts || lit;
+         return fonts || lit || lens_changed;
       }
       (self.recording, self.graying, self.lensing) = (recording, graying, lensing);
       self.generation += 1;

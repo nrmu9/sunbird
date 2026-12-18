@@ -3228,7 +3228,7 @@ impl ui::Host for Guest {
             crate::ImageControl::Slider {
                min:      slider.min,
                max:      slider.max,
-               value:    slider.value,
+               value:    slider.value.clamp(slider.min, slider.max),
                decimals: slider.decimals,
                unit:     slider.unit,
             }

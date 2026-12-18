@@ -111,10 +111,12 @@ struct Found {
 
 static LOCATED: OnceLock<Found> = OnceLock::new();
 static SET_ZOOM: OnceLock<SetZoomFn> = OnceLock::new();
-static LENS: Mutex<Option<ImageLens>> = Mutex::new(None);
+static LENS: Mutex<Option<(u64, ImageLens)>> = Mutex::new(None);
 static PRESS: RcFnVtbl = RcFnVtbl::zst(press as *const c_void);
 
 struct Hold {
+   /// The registration the press was on.
+   id:      u64,
    lens:    ImageLens,
    at:      (f32, f32),
    /// What shows of the viewer's picture, once it was painted.
@@ -189,13 +191,13 @@ unsafe extern "C" fn set_zoom(
 
 /// Puts `lens` over the viewer's picture from the next press on, or takes it
 /// away.
-pub fn set(lens: Option<ImageLens>) -> Result<(), UiRefusal> {
+pub fn set(lens: Option<(u64, ImageLens)>) -> Result<(), UiRefusal> {
    if lens.is_some()
       && !(super::supported() && LOCATED.get().is_some() && crate::gpui_shortcuts::ready())
    {
       return Err(UiRefusal::NotFoundInThisBuild);
    }
-   if lens.is_some_and(|lens| lens.nearest) && !can_sharpen() {
+   if lens.is_some_and(|(_, lens)| lens.nearest) && !can_sharpen() {
       return Err(if cfg!(windows) {
          UiRefusal::NotFoundInThisBuild
       } else {
@@ -359,8 +361,9 @@ unsafe fn press(
          return;
       }
       let lens = *LENS.lock().unwrap_or_else(PoisonError::into_inner);
-      if let (Some(lens), Some(at)) = (lens, press_position(event)) {
+      if let (Some((id, lens)), Some(at)) = (lens, press_position(event)) {
          HOLD.set(Some(Hold {
+            id,
             lens,
             at,
             picture: None,
@@ -379,13 +382,18 @@ pub unsafe fn input(event: *mut u8) -> Input {
    let Some(found) = LOCATED.get() else {
       return Input::Pass;
    };
-   let held = HOLD.try_with(|hold| hold.try_borrow().is_ok_and(|hold| hold.is_some()));
-   if held != Ok(true) || event.is_null() {
+   let held = HOLD.try_with(|hold| Some(hold.try_borrow().ok()?.as_ref()?.id));
+   let Ok(Some(held)) = held else {
+      return Input::Pass;
+   };
+   if event.is_null() {
       return Input::Pass;
    }
-   if !wanted() {
-      // Its plugin went while the button was down.
+   let shown = *LENS.lock().unwrap_or_else(PoisonError::into_inner);
+   if shown.map(|(id, _)| id) != Some(held) {
+      // Its plugin took it back while the button was down.
       HOLD.take();
+      redraw::invalidate_or_fallback(&[Target::Lens]);
       return Input::Pass;
    }
    let at = &found.input;
@@ -484,7 +492,7 @@ fn let_go() -> bool {
       return false;
    };
    redraw::invalidate_or_fallback(&[Target::Lens]);
-   phoenix_runtime::wasm_lens_changed(hold.lens.zoom, hold.lens.size);
+   phoenix_runtime::wasm_lens_changed(hold.id, hold.lens.zoom, hold.lens.size);
    true
 }
 

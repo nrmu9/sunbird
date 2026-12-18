@@ -555,7 +555,7 @@ pub(crate) fn add_lens(
 ) -> Result<(), ui::UiError> {
    let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
    let mut lenses = lock(&LENSES);
-   platform.image_lens(Some(lens)).map_err(refusal)?;
+   platform.image_lens(Some((id, lens))).map_err(refusal)?;
    lenses.push((id, session, tag, lens));
    drop(lenses);
    Ok(())
@@ -565,13 +565,13 @@ pub(crate) fn remove_lens(id: u64) {
    let mut lenses = lock(&LENSES);
    lenses.retain(|(held, ..)| *held != id);
    if let Some(platform) = crate::platform() {
-      let _ = platform.image_lens(lenses.last().map(|&(.., lens)| lens));
+      let _ = platform.image_lens(lenses.last().map(|&(id, .., lens)| (id, lens)));
    }
 }
 
-pub fn lens_changed(zoom: f64, size: f64) {
-   let shown = lock(&LENSES).last().cloned();
-   let Some((session, tag)) = shown.and_then(|(_, session, tag, lens)| {
+pub fn lens_changed(id: u64, zoom: f64, size: f64) {
+   let held = lock(&LENSES).iter().find(|(held, ..)| *held == id).cloned();
+   let Some((session, tag)) = held.and_then(|(_, session, tag, lens)| {
       let same = lens.zoom.to_bits() == zoom.to_bits() && lens.size.to_bits() == size.to_bits();
       Some((session.upgrade().filter(|_| !same)?, tag))
    }) else {

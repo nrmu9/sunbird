@@ -1020,8 +1020,12 @@ pub const fn page_outside_modal(id: u64) -> u64 {
    id | OUTSIDE_MODAL
 }
 
-const fn is_outside_modal(page: u64) -> bool {
-   page & OUTSIDE_MODAL != 0
+/// Whether what draws right now is outside a modal. A wasm panel's body keeps
+/// its page's own id, so the tree cannot tell.
+fn draws_outside_modal() -> bool {
+   ACTION_PAGE
+      .with(Cell::get)
+      .is_some_and(|page| page & OUTSIDE_MODAL != 0)
 }
 
 static ACTIVE_MODAL: LazyLock<Mutex<ModalState>> = LazyLock::new(|| Mutex::new(ModalState::empty()));
@@ -1474,9 +1478,11 @@ static PAGE_SLIDERS: LazyLock<Mutex<PageSliders>> = LazyLock::new(|| {
    })
 });
 
-/// Hands page `page`'s slider states to the sliders drawn next.
+/// Hands page `page`'s slider states and scroll handles to the sliders and
+/// scrolling boxes drawn next.
 pub fn recycle_sliders(page: u64) {
    let prefix = format!("sunbird-tree-{page}-");
+   crate::scrolling::recycle(&prefix);
    let mut sliders = PAGE_SLIDERS.lock().unwrap_or_else(PoisonError::into_inner);
    let PageSliders { live, free } = &mut *sliders;
    live.retain(|id, slider| {
