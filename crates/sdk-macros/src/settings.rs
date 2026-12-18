@@ -23,12 +23,16 @@ enum Shape {
    Number,
    /// A `#[derive(Choice)]` enum.
    Select,
+   /// A `()`, which holds nothing and sends `setting_pressed`.
+   Button,
 }
 
 impl Shape {
    fn of(ty: &Type) -> Self {
-      let Type::Path(path) = ty else {
-         return Self::Select;
+      let path = match ty {
+         Type::Path(path) => path,
+         Type::Tuple(tuple) if tuple.elems.is_empty() => return Self::Button,
+         _ => return Self::Select,
       };
       match path
          .path
@@ -55,6 +59,16 @@ struct Setting {
    secret:      bool,
    /// What the switch holds while on: a `Tweak` variant or a view id to hide.
    holds:       Option<TokenStream>,
+   /// A number's track: `slider(min = .., max = .., step = .., marks = [..])`.
+   slider:      Option<Track>,
+}
+
+#[derive(Default)]
+struct Track {
+   min:   Option<Expr>,
+   max:   Option<Expr>,
+   step:  Option<Expr>,
+   marks: Option<Expr>,
 }
 
 impl Setting {
@@ -85,15 +99,66 @@ impl Setting {
             } else if meta.path.is_ident("hide") {
                let id: LitStr = meta.value()?.parse()?;
                setting.holds = Some(quote!(Hide(#id.to_owned())));
+            } else if meta.path.is_ident("slider") {
+               let mut track = Track::default();
+               meta.parse_nested_meta(|meta| {
+                  let end = if meta.path.is_ident("min") {
+                     &mut track.min
+                  } else if meta.path.is_ident("max") {
+                     &mut track.max
+                  } else if meta.path.is_ident("step") {
+                     &mut track.step
+                  } else if meta.path.is_ident("marks") {
+                     &mut track.marks
+                  } else {
+                     return Err(meta.error("expected min, max, step or marks"));
+                  };
+                  *end = Some(meta.value()?.parse()?);
+                  Ok(())
+               })?;
+               setting.slider = Some(track);
             } else {
                return Err(meta.error(
-                  "expected key, title, description, default, multiline, secret, tweak or hide",
+                  "expected key, title, description, default, multiline, secret, tweak, hide or \
+                   slider",
                ));
             }
             Ok(())
          })?;
       }
       Ok(setting)
+   }
+
+   /// The `Slider` a number is drawn with.
+   fn slider(
+      &self,
+      field: &syn::Field,
+      settings: &TokenStream,
+   ) -> syn::Result<Option<TokenStream>> {
+      let (Some(track), Some(key)) = (&self.slider, &self.key) else {
+         return Ok(None);
+      };
+      let missing = || syn::Error::new(field.span(), "slider(min = .., max = .., step = ..)");
+      if !matches!(Shape::of(&field.ty), Shape::Number) {
+         return Err(syn::Error::new(
+            field.span(),
+            "only an f64 setting has a slider",
+         ));
+      }
+      let min = track.min.as_ref().ok_or_else(missing)?;
+      let max = track.max.as_ref().ok_or_else(missing)?;
+      let step = track.step.as_ref().ok_or_else(missing)?;
+      let marks = track
+         .marks
+         .as_ref()
+         .map_or_else(|| quote!([]), |marks| quote!(#marks));
+      Ok(Some(quote!(#settings::Slider {
+         key:   #key.to_owned(),
+         min:   #min,
+         max:   #max,
+         step:  #step,
+         marks: #marks.to_vec(),
+      })))
    }
 
    /// The field's key, its `Spec`, and the expression loading it.
@@ -105,12 +170,16 @@ impl Setting {
       let missing = |what: &str| syn::Error::new(field.span(), format!("#[setting({what} = ..)]"));
       let key = self.key.ok_or_else(|| missing("key"))?;
       let title = self.title.ok_or_else(|| missing("title"))?;
-      let default = self.default.ok_or_else(|| missing("default"))?;
+      let shape = Shape::of(&field.ty);
+      let default = match (self.default, &shape) {
+         (Some(default), _) => quote!(#default),
+         (None, Shape::Button) => quote!(()),
+         (None, _) => return Err(missing("default")),
+      };
       let description = self
          .description
          .map_or_else(|| quote!(None), |text| quote!(Some(#text.to_owned())));
       let field_ty = &field.ty;
-      let shape = Shape::of(field_ty);
       if self.holds.is_some() && !matches!(shape, Shape::Switch) {
          return Err(syn::Error::new(
             field.span(),
@@ -158,6 +227,7 @@ impl Setting {
                }),
             )
          },
+         Shape::Button => (quote!(#settings::Kind::Button(None)), default),
          Shape::Select => {
             (
                quote!(#settings::Kind::Select(#settings::Select {
@@ -195,23 +265,44 @@ pub fn derive_settings(input: &DeriveInput) -> syn::Result<TokenStream> {
    let settings = quote!(crate::sunbird::plugin::settings);
    let key_ty = format_ident!("{ty}Key");
    let (mut specs, mut loads, mut variants, mut keys) = (vec![], vec![], vec![], vec![]);
+   let (mut buttons, mut sliders) = (vec![], vec![]);
    for field in &fields.named {
       let name = field
          .ident
          .as_ref()
          .ok_or_else(|| syn::Error::new(field.span(), "unnamed"))?;
-      let (key, spec, load) = Setting::parse(field)?.tokens(field, &settings)?;
+      let setting = Setting::parse(field)?;
+      sliders.extend(setting.slider(field, &settings)?);
+      let (key, spec, load) = setting.tokens(field, &settings)?;
+      if matches!(Shape::of(&field.ty), Shape::Button) {
+         buttons.push(name);
+      }
       specs.push(spec);
       loads.push(quote!(#name: #load));
       let variant = format_ident!("{}", pascal(&name.to_string()));
       keys.push(quote!(#key => Ok(Self::#variant)));
       variants.push(variant);
    }
+   // Nothing reads a button's field, which would warn.
+   let read = (!buttons.is_empty()).then(|| {
+      quote! {
+         const _: fn(#ty) = |settings| {
+            #(let () = settings.#buttons;)*
+         };
+      }
+   });
+   // Only a plugin with one imports `define-sliders`, so the rest still load
+   // where Sunbird lacks it.
+   let sliders =
+      (!sliders.is_empty()).then(|| quote!(#settings::define_sliders(&[#(#sliders),*]);));
    Ok(quote! {
+      #read
+
       impl #ty {
          /// Puts the settings page up, replacing any earlier one.
          fn define() {
             #settings::define(&[#(#specs),*]);
+            #sliders
          }
 
          /// Every setting as saved, or its default.

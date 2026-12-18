@@ -10,7 +10,10 @@ use std::sync::{
    },
 };
 
-use phoenix_runtime::FolderAct;
+use phoenix_runtime::{
+   FolderAct,
+   RoleColorPlace,
+};
 
 #[cfg(all(target_os = "linux", x86_desktop))] use crate::wheel;
 use crate::{
@@ -51,6 +54,7 @@ pub enum Hold {
    FolderColumn,
    ExpandRoles,
    StayAfterForward,
+   NoDeleteConfirm,
    OpenUnloadedUsers,
    SuperReactions,
    QuickReactions(u8),
@@ -68,6 +72,8 @@ pub enum Hold {
    GifPaste,
    PlainFolders,
    Folders(FolderAct),
+   RoleColors(RoleColorPlace),
+   RoleColorMessages(u8),
 }
 
 struct Held {
@@ -89,6 +95,7 @@ impl Hold {
          Self::FolderColumn => "server folder column",
          Self::ExpandRoles => "profile roles",
          Self::StayAfterForward => "forwarding",
+         Self::NoDeleteConfirm => "delete confirmation",
          Self::OpenUnloadedUsers => "user links",
          Self::SuperReactions => "super reactions",
          Self::QuickReactions(_) => "quick reactions",
@@ -106,6 +113,13 @@ impl Hold {
          Self::GifPaste => "GIF picker",
          Self::PlainFolders => "server folders",
          Self::Folders(_) => "server folder toggles",
+         Self::RoleColors(RoleColorPlace::Mentions) => "mention role colors",
+         Self::RoleColors(RoleColorPlace::ComposerMentions) => "message box role colors",
+         Self::RoleColors(RoleColorPlace::MemberList) => "member list role colors",
+         Self::RoleColors(RoleColorPlace::VoiceUsers) => "voice user role colors",
+         Self::RoleColors(RoleColorPlace::Reactors) => "reactor role colors",
+         Self::RoleColors(RoleColorPlace::PollVoters) => "poll voter role colors",
+         Self::RoleColorMessages(_) => "message role colors",
       }
    }
 }
@@ -148,6 +162,7 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::FolderColumn => crate::folder_column::ready(),
       Hold::ExpandRoles => roles::acquire(),
       Hold::StayAfterForward => forward::acquire(),
+      Hold::NoDeleteConfirm => crate::delete_confirm::ready(),
       Hold::OpenUnloadedUsers => user_link::acquire(),
       #[cfg(all(target_os = "linux", x86_desktop))]
       Hold::WheelLineHeight => wheel::acquire(),
@@ -171,6 +186,14 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::GifPaste => false,
       Hold::PlainFolders => folder_icons::plain_ready(),
       Hold::Folders(_) => crate::folder_toggle::ready(),
+      #[cfg(x86_desktop)]
+      Hold::RoleColors(place) => crate::role_colors::ready(place),
+      #[cfg(not(x86_desktop))]
+      Hold::RoleColors(_) => false,
+      #[cfg(x86_desktop)]
+      Hold::RoleColorMessages(_) => crate::role_colors::messages::ready(),
+      #[cfg(not(x86_desktop))]
+      Hold::RoleColorMessages(_) => false,
       Hold::QuickReactions(_) => reactions::ready(),
       Hold::SoundVolume(_) => sound_volume::ready(),
       Hold::HiddenGift => composer::hide_gift(true),
@@ -246,11 +269,14 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::FavoriteMedia
          | Hold::FolderColumn
          | Hold::NoMessageFade
+         | Hold::NoDeleteConfirm
          | Hold::NativeTitlebar
          | Hold::CtrlEnterSend
          | Hold::GifPaste
          | Hold::PlainFolders
          | Hold::Folders(_)
+         | Hold::RoleColors(_)
+         | Hold::RoleColorMessages(_)
          | Hold::StreamQuality
          | Hold::SpotifyPremium
          | Hold::SuperReactions
@@ -294,6 +320,7 @@ fn apply(held: &[Held]) {
    #[cfg(target_os = "linux")]
    crate::titlebar::enable(held.iter().any(|entry| entry.hold == Hold::NativeTitlebar));
    #[cfg(x86_desktop)]
+   crate::delete_confirm::skip(held.iter().any(|entry| entry.hold == Hold::NoDeleteConfirm));
    crate::message_fade::enable(held.iter().any(|entry| entry.hold == Hold::NoMessageFade));
    #[cfg(any(x86_desktop, target_os = "macos"))]
    crate::ctrl_enter::enable(held.iter().any(|entry| entry.hold == Hold::CtrlEnterSend));
@@ -302,6 +329,28 @@ fn apply(held: &[Held]) {
    crate::folder_toggle::set(held.iter().filter_map(|entry| {
       if let Hold::Folders(act) = entry.hold { Some(act) } else { None }
    }));
+   #[cfg(x86_desktop)]
+   crate::role_colors::show(held.iter().filter_map(|entry| {
+      if let Hold::RoleColors(place) = entry.hold {
+         Some(place)
+      } else {
+         None
+      }
+   }));
+   #[cfg(x86_desktop)]
+   crate::role_colors::messages::mix(
+      held
+         .iter()
+         .filter_map(|entry| {
+            if let Hold::RoleColorMessages(percent) = entry.hold {
+               Some(percent)
+            } else {
+               None
+            }
+         })
+         .max()
+         .unwrap_or(0),
+   );
    folder_icons::show_plain(held.iter().any(|entry| entry.hold == Hold::PlainFolders));
    stream::unlock(held.iter().any(|entry| entry.hold == Hold::StreamQuality));
    phoenix_runtime::discord::premium_spotify(

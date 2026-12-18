@@ -8,6 +8,7 @@ use std::{
       c_void,
    },
    fs,
+   io,
    path::{
       Path,
       PathBuf,
@@ -144,6 +145,12 @@ impl Session {
             source,
          }
       };
+      // Windows reuses process IDs and can't delete a file that is still open,
+      // so an earlier run may have left its plugin's storage here.
+      match fs::remove_dir_all(&files) {
+         Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(made(err)),
+         _ => {},
+      }
       fs::create_dir_all(&store).map_err(made)?;
       fs::write(store.join("cache.sqlite"), []).map_err(made)?;
 

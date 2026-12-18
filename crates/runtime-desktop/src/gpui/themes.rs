@@ -311,6 +311,12 @@ static SETTINGS: Mutex<Option<Settings>> = Mutex::new(None);
 /// Tree ids for settings dialogs, far above the ones wasm pages count up
 /// from 1, so their sliders and fields never meet.
 static NEXT_TREE: AtomicU64 = AtomicU64::new(1 << 62);
+
+/// An id for a tree on one of Sunbird's own pages.
+pub(super) fn next_tree() -> u64 {
+   NEXT_TREE.fetch_add(1, Ordering::Relaxed)
+}
+
 /// Taken while a settings dialog opens and takes [`SETTINGS`], so two quick
 /// clicks can't leave one dialog on screen with the other's settings, and
 /// while a theme is deleted, so its dialog can't open past that.
@@ -346,7 +352,7 @@ pub(super) fn open_settings(file: String) {
          Ok(_) => return report(Err(format!("{file} has no settings"))),
          Err(err) => return report(Err(format!("Reading {file}: {err}"))),
       };
-      let tree = NEXT_TREE.fetch_add(1, Ordering::Relaxed);
+      let tree = next_tree();
       let opening = OPENING.lock().unwrap_or_else(PoisonError::into_inner);
       // Delete holds the lock until the file is gone: a file still here
       // means delete comes later and closes this dialog.
@@ -632,6 +638,8 @@ fn dialog(settings: &Settings) -> crate::modal::PageModalSpec {
          crate::modal::ModalSection::Tree {
             page: tree,
             root,
+            header: None,
+            caption: None,
             on_event,
          },
          crate::modal::ModalSection::Dialog {

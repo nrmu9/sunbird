@@ -29,7 +29,10 @@ use std::{
       },
       mpsc,
    },
-   task::Waker,
+   task::{
+      Wake,
+      Waker,
+   },
    thread,
    time::{
       Duration,
@@ -415,6 +418,31 @@ impl Later {
    }
 }
 
+impl Observed {
+   /// The action once every hook settled. Blocks until then.
+   fn wait(self) -> RequestAction {
+      struct Unpark(thread::Thread);
+
+      impl Wake for Unpark {
+         fn wake(self: Arc<Self>) {
+            self.0.unpark();
+         }
+      }
+
+      let later = match self {
+         Self::Now(action) => return action,
+         Self::Later(later) => later,
+      };
+      let waker = Waker::from(Arc::new(Unpark(thread::current())));
+      loop {
+         if let Some(action) = later.poll(&waker) {
+            return action;
+         }
+         thread::park();
+      }
+   }
+}
+
 impl Drop for Later {
    fn drop(&mut self) {
       self.verdict.lock().abandoned = true;
@@ -536,6 +564,14 @@ pub struct InFlight {
    awaited: Vec<mpsc::Sender<i32>>,
    /// How Free Listen Along answers it, when it is a Spotify request.
    spotify: SpotifyAnswer,
+}
+
+impl InFlight {
+   /// Whether `onResponse` hooks read the response.
+   #[must_use]
+   pub const fn hooked(&self) -> bool {
+      !self.hooks.is_empty()
+   }
 }
 
 /// What Free Listen Along does to the answer of one of Discord's Spotify
@@ -689,6 +725,61 @@ pub fn observe_request(
       method: method.to_owned(),
       path: path.to_owned(),
       body: body.to_vec(),
+   })
+}
+
+/// [`observe_request`] for a message the client sends to `channel`, which
+/// waits first for the wasm send hooks that may take their time.
+#[must_use]
+pub fn observe_send(
+   method: &str,
+   url: &str,
+   headers: &[(String, String)],
+   body: &[u8],
+   channel: &str,
+) -> Observed {
+   let draft = crate::wasm::imports::holds_sends()
+      .then(|| serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(body).ok())
+      .flatten();
+   let text = draft
+      .as_ref()
+      .and_then(|draft| draft.get("content")?.as_str())
+      .filter(|text| !text.is_empty())
+      .map(str::to_owned);
+   let (Some(mut draft), Some(text)) = (draft, text) else {
+      return observe_request(method, url, headers, body);
+   };
+   let verdict = Arc::new(Verdict::default());
+   if !verdict.expire_later() {
+      return observe_request(method, url, headers, body);
+   }
+   let held = Arc::clone(&verdict);
+   let (method, url, headers) = (method.to_owned(), url.to_owned(), headers.to_vec());
+   let (original, channel) = (body.to_vec(), channel.to_owned());
+   crate::wasm::session::detach(move || {
+      let sent = crate::wasm::imports::on_send_later(text.clone(), Some(&channel));
+      let rewritten = (sent != text)
+         .then(|| {
+            draft.insert("content".to_owned(), sent.into());
+            serde_json::to_vec(&draft).ok()
+         })
+         .flatten();
+      let body = rewritten.as_deref().unwrap_or(&original);
+      held.settle(
+         match observe_request(&method, &url, &headers, body).wait() {
+            RequestAction::Pass => rewritten.map_or(RequestAction::Pass, RequestAction::Replace),
+            action => action,
+         },
+      );
+   });
+   // That thread asks the request hooks itself, so none are left to run when
+   // it settles.
+   Observed::Later(Later {
+      verdict,
+      wasm: Vec::new(),
+      method: String::new(),
+      path: String::new(),
+      body: Vec::new(),
    })
 }
 

@@ -16,17 +16,21 @@ use sunbird::plugin::{
    host::{
       defer,
       now,
+      running_on,
+      sleep,
    },
    stores::{
       Cell,
       sql,
    },
+   types::Platform,
    ui::{
       Decorator,
       Glyph,
       GlyphArt,
       Piece,
       Rendered,
+      current_place,
       decorate,
    },
 };
@@ -40,9 +44,30 @@ const CLOCK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 2
 const CLOCK_PNG: &str =
    "res://design_components_icon_native_redesign_generated_images_clockwarningicon";
 
+#[derive(Clone, Copy, sunbird_sdk::Choice)]
+enum Style {
+   #[choice(value = "tooltip", label = "In the timeout icon's tooltip")]
+   Tooltip,
+   #[choice(value = "inline", label = "Next to the name")]
+   Inline,
+}
+
+#[derive(sunbird_sdk::Settings)]
+struct Options {
+   #[setting(
+      key = "displayStyle",
+      title = "Show the time left",
+      description = "Phones always show it next to the name",
+      default = Style::Tooltip
+   )]
+   style: Style,
+}
+
 #[derive(Clone, Copy, sunbird_sdk::Tag)]
 enum Hook {
+   Tooltip,
    Header,
+   Tick,
    MessageCreate,
    MessageUpdate,
    MemberUpdate,
@@ -50,7 +75,8 @@ enum Hook {
 
 #[derive(sunbird_sdk::FromJson)]
 struct User {
-   id: Option<u64>,
+   id:       Option<u64>,
+   username: Option<String>,
 }
 
 #[derive(sunbird_sdk::FromJson)]
@@ -63,15 +89,18 @@ struct Member {
 
 #[derive(sunbird_sdk::FromJson)]
 struct Message {
-   author:   Option<User>,
-   guild_id: Option<u64>,
-   member:   Option<Member>,
+   author:     Option<User>,
+   channel_id: Option<u64>,
+   guild_id:   Option<u64>,
+   member:     Option<Member>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Author {
-   user:  u64,
-   guild: Option<u64>,
+   user:    u64,
+   name:    Option<String>,
+   channel: Option<u64>,
+   guild:   Option<u64>,
 }
 
 #[derive(Default)]
@@ -81,11 +110,13 @@ struct State {
    ends:    HashMap<(u64, u64), u64>,
    /// Messages whose cache rows were read already.
    read:    HashSet<u64>,
+   /// Messages showing a time left, which count down every second.
+   counted: HashSet<u64>,
 }
 
 thread_local! {
    static STATE: RefCell<State> = RefCell::new(State::default());
-   static HEADER: RefCell<Option<Decorator>> = const { RefCell::new(None) };
+   static DECORATOR: RefCell<Option<Decorator>> = const { RefCell::new(None) };
    static SUBSCRIPTIONS: RefCell<Vec<Subscription>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -122,12 +153,17 @@ fn remember_member(state: &mut State, member: &Member, guild: Option<u64>, user:
 }
 
 fn remember_message(id: u64, message: &Message) {
-   let Some(user) = message.author.as_ref().and_then(|author| author.id) else {
+   let Some(author) = &message.author else {
+      return;
+   };
+   let Some(user) = author.id else {
       return;
    };
    STATE.with_borrow_mut(|state| {
       state.authors.insert(id, Author {
          user,
+         name: author.username.clone(),
+         channel: message.channel_id,
          guild: message.guild_id,
       });
       if let Some(member) = &message.member {
@@ -144,10 +180,7 @@ fn left(ms: u64) -> String {
       (total % 3600 / 60, 'm'),
       (total % 60, 's'),
    ];
-   let Some(first) = parts.iter().position(|(value, _)| *value > 0) else {
-      return "0s".to_owned();
-   };
-   parts[first..parts.len().min(first + 2)]
+   parts
       .iter()
       .filter(|(value, _)| *value > 0)
       .map(|(value, unit)| format!("{value}{unit}"))
@@ -178,7 +211,8 @@ async fn read_cache(id: u64) {
    let Some(Author {
       user,
       guild: Some(guild),
-   }) = STATE.with_borrow(|state| state.authors.get(&id).copied())
+      ..
+   }) = STATE.with_borrow(|state| state.authors.get(&id).cloned())
    else {
       return;
    };
@@ -194,20 +228,75 @@ async fn read_cache(id: u64) {
 }
 
 fn redraw(id: Option<u64>) {
-   HEADER.with_borrow(|header| {
-      if let Some(header) = header {
-         header.invalidate(id);
+   DECORATOR.with_borrow(|decorator| {
+      if let Some(decorator) = decorator {
+         decorator.invalidate(id);
       }
    });
+}
+
+/// Draws in the icon's tooltip, or next to the name when asked to and where
+/// the client's icon can't be reached, as on phones.
+fn place(style: Style) -> Result<(), String> {
+   DECORATOR.set(None);
+   let draw = |hook: Hook, place: Decoration| decorate(hook.into(), place.name(), 0);
+   let decorator = match style {
+      Style::Tooltip => {
+         draw(Hook::Tooltip, Decoration::TimeoutTooltip)
+            .or_else(|_| draw(Hook::Header, Decoration::MessageHeader))
+      },
+      Style::Inline => draw(Hook::Header, Decoration::MessageHeader),
+   };
+   DECORATOR.set(Some(decorator.map_err(|err| err.name().to_owned())?));
+   Ok(())
+}
+
+/// Redraws the time left in the open channel every second while any is shown.
+async fn count_down() {
+   loop {
+      sleep(1000).await;
+      let channel = current_place().channel;
+      let due = STATE.with_borrow_mut(|state| {
+         let State {
+            authors,
+            ends,
+            counted,
+            ..
+         } = state;
+         let at = now();
+         let mut due = Vec::new();
+         counted.retain(|id| {
+            let Some(author) = authors.get(id) else {
+               return false;
+            };
+            if author.channel == channel {
+               due.push(*id);
+            }
+            let end = author
+               .guild
+               .and_then(|guild| ends.get(&(guild, author.user)));
+            end.is_some_and(|end| *end > at)
+         });
+         (!counted.is_empty() || !due.is_empty()).then_some(due)
+      });
+      let Some(due) = due else {
+         return;
+      };
+      for id in due {
+         redraw(Some(id));
+      }
+   }
 }
 
 struct ShowTimeoutDuration;
 
 #[sunbird_sdk::plugin(
+   settings: Options,
    tags: Hook,
    grants: [gateway],
-   description: "Shows remaining timeout duration beside usernames",
-   version: "0.2.0",
+   description: "Shows how much longer a timeout lasts when hovering its icon",
+   version: "0.3.0",
+   min_sunbird: "2026.12.18.0650",
    author: "hakuxyz, port of Valenced \"Show Timeout Duration\" by Palm",
 )]
 impl Plugin for ShowTimeoutDuration {
@@ -223,10 +312,11 @@ impl Plugin for ShowTimeoutDuration {
          subscribe(Hook::MemberUpdate.into(), "GUILD_MEMBER_UPDATE", all)?,
       ];
       SUBSCRIPTIONS.set(subscriptions);
-      let header = decorate(Hook::Header.into(), Decoration::MessageHeader.name(), 0)
-         .map_err(|err| err.name().to_owned())?;
-      HEADER.set(Some(header));
-      Ok(())
+      place(Options::load().style)
+   }
+
+   async fn setting_changed(_key: OptionsKey, options: Options) {
+      let _ = place(options.style);
    }
 
    async fn gateway_event(tag: Hook, payload: &Payload) {
@@ -245,38 +335,64 @@ impl Plugin for ShowTimeoutDuration {
             STATE.with_borrow_mut(|state| remember_member(state, &member, None, None));
             redraw(None);
          },
-         Hook::Header => {},
+         Hook::Tooltip | Hook::Header | Hook::Tick => {},
       }
    }
 
-   fn render(_tag: Hook, id: u64) -> Option<Rendered> {
+   fn render(tag: Hook, id: u64) -> Option<Rendered> {
       let at = now();
-      let end = STATE.with_borrow_mut(|state| {
-         let author = state.authors.get(&id).copied();
+      let (end, name) = STATE.with_borrow_mut(|state| {
+         let author = state.authors.get(&id);
          let end = author.and_then(|author| state.ends.get(&(author.guild?, author.user)).copied());
          if end.is_none() && state.read.insert(id) {
-            defer(Hook::Header.into(), id);
+            defer(tag.into(), id);
          }
-         end
+         let end = end.filter(|end| *end > at)?;
+         let name = author.and_then(|author| author.name.clone());
+         if state.counted.is_empty() {
+            defer(Hook::Tick.into(), 0);
+         }
+         state.counted.insert(id);
+         Some((end, name))
       })?;
-      if end <= at {
-         return None;
-      }
-      Some(Rendered {
-         pieces: vec![Piece {
-            text:  left(end - at),
-            color: Some(RED),
-            icons: vec![Glyph {
-               art:   GlyphArt::Svg(CLOCK.to_owned()),
+      let left = left(end - at);
+      let piece = match tag {
+         Hook::Tooltip => {
+            let name = name.as_deref().unwrap_or("This user");
+            Piece {
+               text:  format!("{name} has {left} remaining in timeout."),
+               color: None,
+               icons: Vec::new(),
+            }
+         },
+         _ => {
+            Piece {
+               text:  left,
                color: Some(RED),
-               uri:   Some(CLOCK_PNG.to_owned()),
-            }],
-         }],
+               // Desktop draws its own icon before the name.
+               icons: if matches!(running_on(), Platform::Android | Platform::Ios) {
+                  vec![Glyph {
+                     art:   GlyphArt::Svg(CLOCK.to_owned()),
+                     color: Some(RED),
+                     uri:   Some(CLOCK_PNG.to_owned()),
+                  }]
+               } else {
+                  Vec::new()
+               },
+            }
+         },
+      };
+      Some(Rendered {
+         pieces: vec![piece],
          tint:   None,
       })
    }
 
-   async fn deferred(_tag: Hook, id: u64) {
+   async fn deferred(tag: Hook, id: u64) {
+      if matches!(tag, Hook::Tick) {
+         count_down().await;
+         return;
+      }
       read_cache(id).await;
       if STATE.with_borrow(|state| state.authors.contains_key(&id)) {
          redraw(Some(id));

@@ -1,4 +1,5 @@
 use crate::{
+   MenuSide,
    MenuTarget,
    MountSlot,
    PageControl,
@@ -27,11 +28,22 @@ impl TryFrom<MountSlot> for MobileSlot {
 }
 
 impl MenuTarget {
+   /// Phones open a profile where Desktop has a person's menu.
    pub const fn on_mobile(self) -> Result<(), UiRefusal> {
       match self {
-         Self::Message => Ok(()),
-         Self::User | Self::Channel | Self::Guild => Err(UiRefusal::NotOnThisPlatform),
+         Self::Message | Self::Channel | Self::Guild => Ok(()),
+         Self::User | Self::MessageToolbar => Err(UiRefusal::NotOnThisPlatform),
       }
+   }
+}
+
+impl MenuSide {
+   /// Phones place a row at the top of the message menu or leave it above
+   /// Delete.
+   pub fn on_mobile(self, row: &str) -> Result<(), UiRefusal> {
+      (self == Self::Before && row == "first")
+         .then_some(())
+         .ok_or(UiRefusal::NotOnThisPlatform)
    }
 }
 
@@ -48,9 +60,14 @@ impl PageControl {
          | Self::Badge
          | Self::Markup
          | Self::HoverRow
-         | Self::ServerIcon => {
-            Err(UiRefusal::NotOnThisPlatform)
-         },
+         | Self::Panes
+         | Self::ContextMenu
+         | Self::UserMenu
+         | Self::ServerIcon
+         | Self::Tabs
+         | Self::Clickable
+         | Self::Banner
+         | Self::DialogHeader => Err(UiRefusal::NotOnThisPlatform),
       }
    }
 }
@@ -60,6 +77,7 @@ pub enum MobileTweak {
    NoHaptics,
    OpenUnloadedUsers,
    FavoriteMedia,
+   NoDeleteConfirm,
 }
 
 impl TryFrom<Tweak> for MobileTweak {
@@ -71,6 +89,7 @@ impl TryFrom<Tweak> for MobileTweak {
          Tweak::NoHaptics => Ok(Self::NoHaptics),
          Tweak::OpenUnloadedUsers => Ok(Self::OpenUnloadedUsers),
          Tweak::FavoriteMedia => Ok(Self::FavoriteMedia),
+         Tweak::NoDeleteConfirm => Ok(Self::NoDeleteConfirm),
          Tweak::HideFriendRequestCount
          | Tweak::HideMessageRequestCount
          | Tweak::KeepDmCalls
@@ -94,7 +113,9 @@ impl TryFrom<Tweak> for MobileTweak {
          | Tweak::GifPaste
          | Tweak::FolderColumn
          | Tweak::PlainFolderIcons
-         | Tweak::Folders(_) => Err(UiRefusal::NotOnThisPlatform),
+         | Tweak::Folders(_)
+         | Tweak::RoleColors(_)
+         | Tweak::RoleColorMessages(_) => Err(UiRefusal::NotOnThisPlatform),
       }
    }
 }
@@ -110,7 +131,11 @@ impl Tweak {
             Err(UiRefusal::NotOnThisPlatform)
          },
          Self::NativeTitlebar if os != "linux" => Err(UiRefusal::NotOnThisPlatform),
-         Self::NoAnimationMessageFade if arch != "x86_64" => Err(UiRefusal::NotOnThisPlatform),
+         Self::NoAnimationMessageFade | Self::RoleColors(_) | Self::RoleColorMessages(_)
+            if arch != "x86_64" =>
+         {
+            Err(UiRefusal::NotOnThisPlatform)
+         },
          Self::CtrlEnterSend if arch != "x86_64" && os != "macos" => {
             Err(UiRefusal::NotOnThisPlatform)
          },
@@ -118,7 +143,9 @@ impl Tweak {
          Self::QuickReactions(count) if !(1..=Self::MAX_QUICK_REACTIONS).contains(&count) => {
             Err(UiRefusal::Failed)
          },
-         Self::SoundVolume(percent) if percent > 100 => Err(UiRefusal::Failed),
+         Self::SoundVolume(percent) | Self::RoleColorMessages(percent) if percent > 100 => {
+            Err(UiRefusal::Failed)
+         },
          _ => Ok(()),
       }
    }

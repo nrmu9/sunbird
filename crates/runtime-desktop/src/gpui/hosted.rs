@@ -53,6 +53,8 @@ use super::{
 use crate::sret_wrap;
 
 type Raw = Scratch<{ layout::SCRATCH_CAP }>;
+/// Discord's `Slider`, by value.
+pub type RawSlider = Raw;
 /// A `Vec`: capacity, pointer, length.
 type RawVec = [usize; 3];
 
@@ -236,8 +238,27 @@ pub unsafe fn slider(
    state: *const c_void,
    marks: &[(f32, Option<&str>)],
 ) -> Option<RawAnyElement> {
+   // SAFETY: as this function's.
+   let mut raw = unsafe { raw_slider(id, state, marks) }?;
+   let mut out = MaybeUninit::<RawAnyElement>::uninit();
+   // SAFETY: moves the slider into a 32-byte `AnyElement`.
+   unsafe {
+      (SLIDER.get()?.into_any)(out.as_mut_ptr(), &raw mut raw, SYMBOLS.get()?.caller_loc);
+      Some(out.assume_init())
+   }
+}
+
+/// [`slider`] before it becomes an element.
+///
+/// # Safety
+///
+/// As [`slider`]'s.
+pub unsafe fn raw_slider(
+   id: &str,
+   state: *const c_void,
+   marks: &[(f32, Option<&str>)],
+) -> Option<RawSlider> {
    let found = SLIDER.get()?;
-   let sym = SYMBOLS.get()?;
    let id = intern(id);
    let ticks: RawVec = if marks.is_empty() {
       [0, 8, 0]
@@ -279,12 +300,7 @@ pub unsafe fn slider(
       found.no_bubble,
       marks.iter().any(|(_, label)| label.is_some()),
    );
-   let mut out = MaybeUninit::<RawAnyElement>::uninit();
-   // SAFETY: moves the slider into a 32-byte `AnyElement`.
-   unsafe {
-      (found.into_any)(out.as_mut_ptr(), &raw mut raw, sym.caller_loc);
-      Some(out.assume_init())
-   }
+   Some(raw)
 }
 
 fn locate_checkbox(ix: &crate::located::LazyIndex<'_>) {

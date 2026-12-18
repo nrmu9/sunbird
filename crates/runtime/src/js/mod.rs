@@ -499,6 +499,7 @@ impl Engine {
                         description: definition.description.clone(),
                         control:     definition.kind.current(picked),
                         multiline:   definition.multiline,
+                        slider:      definition.slider.clone(),
                      }
                   })
                   .collect();

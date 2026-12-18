@@ -440,6 +440,143 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          },
       },
       Handler {
+         export:  "edited-handler",
+         grant:   None,
+         methods: &["edited_clicked"],
+         items:   quote! {
+            /// A left click on the "(edited)" mark of message `message`,
+            /// after `add_edited_click`.
+            async fn edited_clicked(_tag: Tag, _message: u64) {}
+         },
+         forward: quote! {
+            impl #handlers::edited_handler::Guest for SunbirdExports {
+               async fn edited_clicked(tag: u32, message: u64) {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return;
+                  };
+                  <#ty as Plugin>::edited_clicked(tag, message).await;
+               }
+            }
+         },
+      },
+      Handler {
+         export:  "mention-handler",
+         grant:   None,
+         methods: &["mention_hovered"],
+         items:   quote! {
+            /// The pointer entered a mention of `user`, whom Discord has not
+            /// loaded, after `add_mention_hover`.
+            async fn mention_hovered(_tag: Tag, _user: u64) {}
+         },
+         forward: quote! {
+            impl #handlers::mention_handler::Guest for SunbirdExports {
+               async fn mention_hovered(tag: u32, user: u64) {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return;
+                  };
+                  <#ty as Plugin>::mention_hovered(tag, user).await;
+               }
+            }
+         },
+      },
+      Handler {
+         export:  "lens-handler",
+         grant:   None,
+         methods: &["lens_changed"],
+         items:   quote! {
+            /// The zoom and size the wheel left the lens of
+            /// `add_image_lens` at, as the press on the picture ended.
+            async fn lens_changed(_tag: Tag, _zoom: f64, _size: f64) {}
+         },
+         forward: quote! {
+            impl #handlers::lens_handler::Guest for SunbirdExports {
+               async fn lens_changed(tag: u32, zoom: f64, size: f64) {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return;
+                  };
+                  <#ty as Plugin>::lens_changed(tag, zoom, size).await;
+               }
+            }
+         },
+      },
+      Handler {
+         export:  "note-handler",
+         grant:   None,
+         methods: &["render_note", "note_link_pressed"],
+         items:   quote! {
+            /// What a note from `add_message_note` draws under message
+            /// `message`.
+            fn render_note(_tag: Tag, _message: u64) -> Option<#imports::ui::Note> {
+               None
+            }
+
+            /// A left click on a note's link, by the id the plugin gave it.
+            async fn note_link_pressed(_tag: Tag, _message: u64, _link: u32) {}
+         },
+         forward: quote! {
+            impl #handlers::note_handler::Guest for SunbirdExports {
+               fn render_note(tag: u32, message: u64) -> Option<#imports::ui::Note> {
+                  <#ty as Plugin>::render_note(Tag::try_from(tag).ok()?, message)
+               }
+
+               async fn note_link_pressed(tag: u32, message: u64, link: u32) {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return;
+                  };
+                  <#ty as Plugin>::note_link_pressed(tag, message, link).await;
+               }
+            }
+         },
+      },
+      Handler {
+         export:  "button-handler",
+         grant:   None,
+         methods: &["button_right_pressed"],
+         items:   quote! {
+            /// A right click on a button mounted in the message box's row.
+            async fn button_right_pressed(_tag: Tag, _place: #imports::types::Place) {}
+         },
+         forward: quote! {
+            impl #handlers::button_handler::Guest for SunbirdExports {
+               async fn button_right_pressed(tag: u32, place: #imports::types::Place) {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return;
+                  };
+                  <#ty as Plugin>::button_right_pressed(tag, place).await;
+               }
+            }
+         },
+      },
+      Handler {
+         export:  "image-menu-handler",
+         grant:   None,
+         methods: &["image_row_toggled", "image_row_slid"],
+         items:   quote! {
+            /// The user asked for checkbox `tag` of `add_image_row` to be `on`.
+            async fn image_row_toggled(_tag: Tag, _on: bool) {}
+
+            /// The user dragged slider `tag` of `add_image_row` to `value`.
+            async fn image_row_slid(_tag: Tag, _value: f64) {}
+         },
+         forward: quote! {
+            impl #handlers::image_menu_handler::Guest for SunbirdExports {
+               async fn image_row_toggled(tag: u32, on: bool) {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return;
+                  };
+                  <#ty as Plugin>::image_row_toggled(tag, on).await;
+               }
+
+               async fn image_row_slid(tag: u32, value: f64) {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return;
+                  };
+                  <#ty as Plugin>::image_row_slid(tag, value).await;
+               }
+            }
+         },
+      },
+      Handler {
          export:  "menu-handler",
          grant:   None,
          methods: &["menu_action_visible", "menu_children", "menu_action"],
@@ -969,6 +1106,33 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
             }
          },
       },
+      Handler {
+         export:  "send-later-handler",
+         grant:   Some(("messages", messages)),
+         methods: &["send_later"],
+         items:   quote! {
+            /// The text to send in place of `text`, or `None` to send it as
+            /// it is, after `hook_send_later`.
+            async fn send_later(
+               _tag: Tag,
+               _text: String,
+               _place: #imports::types::Place,
+            ) -> Option<String> {
+               None
+            }
+         },
+         forward: quote! {
+            impl #handlers::send_later_handler::Guest for SunbirdExports {
+               async fn on_send_later(
+                  tag: u32,
+                  text: String,
+                  place: #imports::types::Place,
+               ) -> Option<String> {
+                  <#ty as Plugin>::send_later(Tag::try_from(tag).ok()?, text, place).await
+               }
+            }
+         },
+      },
    ];
    let known = ["init", "deferred"]
       .into_iter()
@@ -1227,9 +1391,10 @@ pub fn tag(input: TokenStream) -> TokenStream {
 /// A plugin's settings page as a struct.
 ///
 /// `bool` fields are switches, `String` fields text (`multiline` or
-/// `secret`), `f64` numbers, and `#[derive(Choice)]` enums selects. Each field
-/// takes `#[setting(key = "..", title = "..", description = "..", default =
-/// ..)]`, and the key is where the value is saved.
+/// `secret`), `f64` numbers, `#[derive(Choice)]` enums selects, and `()`
+/// fields buttons, whose presses `setting_pressed` gets. Each field takes
+/// `#[setting(key = "..", title = "..", description = "..", default = ..)]`,
+/// with no default on a button, and the key is where the value is saved.
 #[proc_macro_derive(Settings, attributes(setting))]
 pub fn derive_settings(input: TokenStream) -> TokenStream {
    let input = parse_macro_input!(input as syn::DeriveInput);

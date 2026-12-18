@@ -1,6 +1,7 @@
 //! Targeted invalidation of desktop GPUI entities.
 
 use std::{
+   cell::RefCell,
    collections::HashSet,
    ffi::c_void,
    mem,
@@ -42,6 +43,19 @@ pub enum Target {
    View(usize),
    Settings,
    Overlays,
+   /// The media viewer, while a plugin has a lens for its picture.
+   Lens,
+}
+
+thread_local! {
+   /// The views around the render [`capture`] last saw, outermost first.
+   static VIEWS: RefCell<Vec<EntityId>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The first answer `of` gives for the view that rendered last on this
+/// thread or one around it, innermost first.
+pub fn nearest_view<T>(of: impl FnMut(EntityId) -> Option<T>) -> Option<T> {
+   VIEWS.with_borrow(|views| views.iter().rev().copied().find_map(of))
 }
 
 /// Work for [`with_app`], handed the live `&mut App`.
@@ -185,6 +199,14 @@ fn queue() -> MutexGuard<'static, Queue> {
 ///
 /// Called on GPUI's UI thread with a live Window, or null.
 pub unsafe fn read_current_view(window: *mut c_void) -> Option<EntityId> {
+   // SAFETY: the caller's Window, on its UI thread.
+   unsafe { view_stack(window) }?.last().copied()
+}
+
+/// # Safety
+///
+/// As [`read_current_view`], with nothing rendering while the slice is held.
+unsafe fn view_stack<'a>(window: *mut c_void) -> Option<&'a [EntityId]> {
    let view = &LAYOUT.get()?.view;
    if window.is_null() {
       return None;
@@ -205,9 +227,8 @@ pub unsafe fn read_current_view(window: *mut c_void) -> Option<EntityId> {
    if ptr.is_null() || len > isize::MAX as usize / size_of::<EntityId>() {
       return None;
    }
-   let last = len.checked_sub(1)?;
-   // SAFETY: last is within the initialized render stack on this UI thread.
-   Some(unsafe { ptr.add(last).read() })
+   // SAFETY: the render stack's initialized part, on this UI thread.
+   Some(unsafe { std::slice::from_raw_parts(ptr, len) })
 }
 
 struct App {
@@ -264,6 +285,18 @@ pub unsafe fn observe_app(app: *mut c_void) {
    }
 }
 
+/// The live App when called on GPUI's UI thread, once a render has shown it.
+pub fn current_app() -> Option<*mut c_void> {
+   let (layout, app) = (LAYOUT.get()?, APP.get()?);
+   if app.thread != std::thread::current().id() {
+      return None;
+   }
+   let cell = ptr::with_exposed_provenance_mut::<usize>(app.cell);
+   // SAFETY: our Weak count keeps the header live on its own thread, and the
+   // App behind it lives while a strong count does.
+   (unsafe { cell.read() } != 0).then(|| cell.wrapping_byte_add(layout.app.app_ptr).cast())
+}
+
 pub fn register(target: Target, entity: EntityId) {
    if APP.get().is_some() {
       queue().register(target, entity);
@@ -302,8 +335,14 @@ pub fn invalidate_or_fallback(targets: &[Target]) {
 /// Called on GPUI's UI thread with the live Window of the current render, or null.
 pub unsafe fn capture(target: Target, window: *mut c_void) {
    // SAFETY: the caller supplies the active Window on its UI thread.
-   if let Some(entity) = unsafe { read_current_view(window) } {
-      register(target, entity);
+   if let Some(views) = unsafe { view_stack(window) } {
+      VIEWS.with_borrow_mut(|held| {
+         held.clear();
+         held.extend_from_slice(views);
+      });
+      if let Some(&entity) = views.last() {
+         register(target, entity);
+      }
    }
 }
 

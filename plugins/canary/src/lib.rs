@@ -37,10 +37,17 @@ use sunbird::plugin::{
       Component,
       Decorator,
       MessageAction,
+      MessageFold,
       Mounted,
       Node,
+      Note,
       Rendered,
+      add_edited_click,
+      add_mention_hover,
       add_message_action,
+      add_message_button,
+      add_message_fold,
+      add_message_note,
       decorate,
       mount,
    },
@@ -59,7 +66,7 @@ const SLOTS: [Slot; 5] = [
    Slot::GifPicker,
 ];
 
-const DECORATIONS: [Decoration; 9] = [
+const DECORATIONS: [Decoration; 18] = [
    Decoration::MessageContent,
    Decoration::MessageContentMarkup,
    Decoration::MessageHeader,
@@ -69,6 +76,15 @@ const DECORATIONS: [Decoration; 9] = [
    Decoration::ChannelStart,
    Decoration::ChannelEnd,
    Decoration::ServerTooltip,
+   Decoration::TimeoutTooltip,
+   Decoration::MessageEdits,
+   Decoration::MessageRow,
+   Decoration::MessageToolbar,
+   Decoration::MessageMedia,
+   Decoration::AuthorText,
+   Decoration::ReplyAuthorText,
+   Decoration::DmName,
+   Decoration::NameOutsideDms,
 ];
 
 /// Tags below this are an index into [`DECORATIONS`], and from it on into
@@ -80,7 +96,9 @@ const GATEWAY: u32 = 200;
 struct Held {
    _buttons:    Vec<(Node, Mounted)>,
    _decorators: Vec<Decorator>,
-   _action:     Option<Action>,
+   _actions:    Vec<Action>,
+   _pointed:    Vec<Mounted>,
+   _fold:       Option<MessageFold>,
    _heard:      Option<Subscription>,
    /// What was said already, so each line is logged once.
    said:        Vec<String>,
@@ -133,12 +151,25 @@ fn button(at: usize, slot: Slot) -> Result<(Node, Mounted), String> {
    Ok((node, mounted))
 }
 
+fn row() -> MessageAction {
+   MessageAction {
+      row:         Choice {
+         label:  "Canary".to_owned(),
+         icon:   None,
+         danger: false,
+      },
+      priority:    0,
+      conditional: false,
+      children:    Vec::new(),
+   }
+}
+
 struct Canary;
 
 #[sunbird_sdk::plugin(
    grants: [gateway],
    description: "Reports which plugin surfaces this Discord build still has, for Sunbird's own checks",
-   version: "0.1.0",
+   version: "0.2.0",
    author: "amaanq",
    enabled: false,
    unlisted: true,
@@ -160,19 +191,28 @@ impl Plugin for Canary {
          let got = decorate(tag, decoration.name(), 0).map_err(|err| err.name().to_owned());
          held._decorators.extend(asked(decoration.name(), got));
       }
-      held._action = asked(
-         "message-action",
-         add_message_action(0, &MessageAction {
-            row:         Choice {
-               label:  "Canary".to_owned(),
-               icon:   None,
-               danger: false,
-            },
-            priority:    0,
-            conditional: false,
-            children:    Vec::new(),
-         })
-         .map_err(|err| err.name().to_owned()),
+      let note = add_message_note(0, 0).map_err(|err| err.name().to_owned());
+      held._decorators.extend(asked("message-note", note));
+      for (place, action) in [
+         ("message-action", add_message_action(0, &row())),
+         ("message-button", add_message_button(0, &row())),
+      ] {
+         held
+            ._actions
+            .extend(asked(place, action.map_err(|err| err.name().to_owned())));
+      }
+      for (place, pointed) in [
+         ("edited-click", add_edited_click(0)),
+         ("mention-hover", add_mention_hover(0)),
+      ] {
+         held
+            ._pointed
+            .extend(asked(place, pointed.map_err(|err| err.name().to_owned())));
+      }
+      // Over no message, so it draws nothing.
+      held._fold = asked(
+         "message-fold",
+         add_message_fold("Canary", "Canary").map_err(|err| err.name().to_owned()),
       );
       let all = Filter {
          channel: None,
@@ -210,6 +250,11 @@ impl Plugin for Canary {
       if let Some(decoration) = DECORATIONS.get(tag as usize) {
          say(format!("drew {}", decoration.name()));
       }
+      None
+   }
+
+   fn render_note(_tag: u32, _message: u64) -> Option<Note> {
+      say("drew message-note".to_owned());
       None
    }
 

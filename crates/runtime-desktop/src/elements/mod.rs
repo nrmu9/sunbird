@@ -82,9 +82,12 @@ macro_rules! hook {
    }};
 }
 
+#[cfg(x86_desktop)] mod gray;
 mod layout;
+#[cfg(x86_desktop)] pub mod lens;
 mod paint;
 mod path;
+#[cfg(all(windows, x86_desktop))] pub mod sharp;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod win64;
 
@@ -293,8 +296,39 @@ pub fn recorded() -> Recorded {
    }
 }
 
-/// Whether the debug shell records or paints containers, which needs the
-/// layout hook.
+/// Whether the debug shell is supported on this build, which
+/// [`crate::edits`]' clicks need too.
+pub fn supported() -> bool {
+   FOUND.get().is_some() && OFF.lock().unwrap_or_else(PoisonError::into_inner).is_none()
+}
+
+/// Whether the `Div` layout hook is wanted with no rule in effect.
+fn laying_out() -> bool {
+   inspecting() || crate::edits::clicking() || crate::unknown_mentions::hovering() || lensing()
+}
+
+/// Whether this build's pictures can be gray.
+pub fn grays() -> bool {
+   #[cfg(x86_desktop)]
+   return supported() && gray::supported();
+   #[cfg(not(x86_desktop))]
+   false
+}
+
+fn graying() -> bool {
+   #[cfg(x86_desktop)]
+   return grays() && gray::wanted();
+   #[cfg(not(x86_desktop))]
+   false
+}
+
+fn lensing() -> bool {
+   #[cfg(x86_desktop)]
+   return supported() && lens::wanted();
+   #[cfg(not(x86_desktop))]
+   false
+}
+
 fn inspecting() -> bool {
    (RECORDING.load(Ordering::Acquire) || LIGHTING.load(Ordering::Acquire))
       && OFF.lock().unwrap_or_else(PoisonError::into_inner).is_none()
@@ -356,6 +390,13 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    });
    match found {
       Ok(found) => {
+         #[cfg(x86_desktop)]
+         {
+            gray::install(ix);
+            lens::install(image, ix);
+            #[cfg(windows)]
+            sharp::install(image, ix);
+         }
          let _ = FOUND.set(found);
       },
       Err(err) => off(err),
@@ -383,14 +424,14 @@ fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
    let ending = |target| sheet.is_some_and(|sheet| sheet.index.any_ending_in(target));
    let [glyph, picture, svg, quad] = &paint::HOOKS;
    [
-      (&layout::DIV, sheet.is_some_and(lays_out) || inspecting()),
+      (&layout::DIV, sheet.is_some_and(lays_out) || laying_out()),
       // The request also reads the rem size, which painted `px` follow.
       (&layout::NODE, ending(Target::Node) || sheet.is_some_and(paints_px)),
       (&layout::SVG, ending(Target::Svg)),
       (glyph, ending(Target::Text)),
-      (picture, ending(Target::Image)),
+      (picture, ending(Target::Image) || graying() || lensing()),
       (svg, ending(Target::Icon)),
-      (quad, ending(Target::Box)),
+      (quad, ending(Target::Box) || lensing()),
    ]
 }
 
@@ -567,6 +608,10 @@ struct Flushed {
    generation: u64,
    /// Whether the hooks went in for the debug shell.
    recording:  bool,
+   /// Whether pictures could be gray at the last flush.
+   graying:    bool,
+   /// Whether a plugin had a lens for pictures then.
+   lensing:    bool,
 }
 
 impl Flushed {
@@ -601,16 +646,18 @@ impl Flushed {
          (None, None) => true,
          _ => false,
       };
-      let recording = inspecting();
+      let recording = laying_out();
+      let graying = graying();
+      let lensing = lensing();
       let lit = LIT_CHANGED.swap(false, Ordering::AcqRel);
       if same {
-         if recording != self.recording {
-            self.recording = recording;
+         if (recording, graying, lensing) != (self.recording, self.graying, self.lensing) {
+            (self.recording, self.graying, self.lensing) = (recording, graying, lensing);
             sync(sheet(|_| true).as_deref().map(Deref::deref));
          }
          return fonts || lit;
       }
-      self.recording = recording;
+      (self.recording, self.graying, self.lensing) = (recording, graying, lensing);
       self.generation += 1;
       let generation = self.generation;
       let repaint = fonts || self.showing.is_some() || showing.is_some();

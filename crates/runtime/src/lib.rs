@@ -100,11 +100,18 @@ pub use platform::{
    Here,
    Holding,
    IconSpec,
+   ImageControl,
+   ImageLens,
+   ImageRowEvent,
    Look,
    LookError,
    MenuEntry,
+   MenuSide,
    MenuTarget,
+   MessageFold,
    MountSlot,
+   Note,
+   NoteRun,
    Notice,
    PageEvent,
    PageKind,
@@ -121,6 +128,7 @@ pub use platform::{
    Platform,
    ProgressSpec,
    Rendered,
+   RoleColorPlace,
    SelectEntry,
    ShortcutSpec,
    SliderMark,
@@ -136,6 +144,7 @@ pub use platform::{
    WasmCompletions,
    WasmDecorator,
    WasmGifAction,
+   WasmImageRow,
    WasmTab,
    steps_fit,
 };
@@ -420,6 +429,37 @@ pub struct Setting {
    pub control:     Control,
    /// A text setting edited over several lines.
    pub multiline:   bool,
+   /// The track a number is picked on, where the platform has a slider.
+   pub slider:      Option<SettingSlider>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SettingSlider {
+   pub min:   f32,
+   pub max:   f32,
+   pub step:  f32,
+   /// Labeled ticks under the track.
+   pub marks: Vec<f32>,
+}
+
+impl SettingSlider {
+   /// The track as a platform draws it, `None` when none has that range.
+   #[must_use]
+   #[expect(clippy::cast_possible_truncation, reason = "the sliders take f32")]
+   pub fn new(min: f64, max: f64, step: f64, marks: &[f64]) -> Option<Self> {
+      let (min, max, step) = (min as f32, max as f32, step as f32);
+      let marks = marks.iter().map(|&mark| mark as f32).collect::<Vec<_>>();
+      let finite = [min, max, step]
+         .iter()
+         .chain(&marks)
+         .all(|number| number.is_finite());
+      (finite && min < max && step > 0.0 && platform::divides(min, max, step)).then_some(Self {
+         min,
+         max,
+         step,
+         marks,
+      })
+   }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -667,6 +707,12 @@ pub fn wasm_on_send(text: String, channel: Option<&str>) -> Option<String> {
    wasm::imports::on_send(text, channel)
 }
 
+/// `text` after the wasm send hooks that may wait. Blocks until they answer.
+#[must_use]
+pub fn wasm_on_send_later(text: String, channel: Option<&str>) -> String {
+   wasm::imports::on_send_later(text, channel)
+}
+
 /// Whether a wasm plugin draws at `decoration`.
 #[must_use]
 pub fn wasm_decorates(decoration: Decoration) -> bool {
@@ -754,6 +800,36 @@ pub fn wasm_dm_section(owner: Option<u64>, event: DmSectionEvent) {
 #[must_use]
 pub fn wasm_message_click(message: &str) -> bool {
    wasm::actions::clicked(message)
+}
+
+/// Tells the wasm plugins that asked about a click on the "(edited)" mark of
+/// message `message`.
+pub fn wasm_edited_click(message: u64) {
+   wasm::actions::edited_clicked(message);
+}
+
+/// Tells the wasm plugins that asked about the pointer entering a mention of
+/// `user`, whom the client has not loaded.
+pub fn wasm_mention_hover(user: u64) {
+   wasm::actions::mention_hovered(user);
+}
+
+/// Tells the plugin behind note `decorator` about a press on its `link` under
+/// message `message`.
+pub fn wasm_note_press(decorator: u64, message: u64, link: u32) {
+   wasm::decorations::note_pressed(decorator, message, link);
+}
+
+/// Tells the wasm plugin whose image lens shows what zoom and size a press
+/// ended with, if it changed either.
+pub fn wasm_lens_changed(zoom: f64, size: f64) {
+   wasm::actions::lens_changed(zoom, size);
+}
+
+/// Passes what the user did with row `id` of the media viewer's picture menu
+/// to the plugin that added it.
+pub fn wasm_image_row(id: u64, event: ImageRowEvent) {
+   wasm::actions::image_row_event(id, event);
 }
 
 /// Passes what the user did on wasm page `page` to the plugin that opened it.

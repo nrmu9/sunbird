@@ -16,11 +16,13 @@ use sunbird::plugin::{
    ui::{
       Action,
       Choice,
+      MenuSide,
       MessageAction,
       add_message_action,
       toast,
    },
 };
+use sunbird_sdk::MenuRow;
 
 thread_local! {
    static ACTION: RefCell<Option<Action>> = const { RefCell::new(None) };
@@ -82,7 +84,8 @@ struct UnsuppressEmbeds;
 #[sunbird_sdk::plugin(
    grants: [discord_write],
    description: "Suppresses or unsuppresses embeds on messages from the message menu",
-   version: "1.0.0",
+   version: "1.0.1",
+   min_sunbird: "2026.12.18.0650",
    author: "hakuxyz, amaanq",
 )]
 impl Plugin for UnsuppressEmbeds {
@@ -98,6 +101,8 @@ impl Plugin for UnsuppressEmbeds {
          children:    vec![],
       })
       .map_err(|err| err.name())?;
+      // Refused on phones, which have one place for it.
+      let _ = action.place(MenuSide::Before, MenuRow::Delete.name());
       ACTION.set(Some(action));
       Ok(())
    }

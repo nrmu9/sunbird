@@ -259,6 +259,7 @@ impl Patches {
          let skip_action_placement =
             self.match_prop_patches(&named, &created, &mut patch_ops, &mut list_updates);
          self.notify_watchers(&named);
+         self.answer_delete(&named, &mut patch_ops);
          self.learn(&named, &ops, &created);
          self.anchor(
             named,
@@ -414,7 +415,7 @@ impl Patches {
             .unwrap_or_default()
             .to_owned();
          for target in Target::ALL {
-            if skip_action_placement && target == Target::Action {
+            if skip_action_placement && matches!(target, Target::Action | Target::ActionTop) {
                continue;
             }
             if !target.matches(&aid) {
@@ -430,6 +431,13 @@ impl Patches {
             if let Some(parent) = self.place(target, id, mine) {
                touched.insert(parent);
             }
+         }
+      }
+      for (id, (kind, _)) in created {
+         if **kind == ViewKind::Sheet
+            && let Some(parent) = self.place(Target::ChannelAction, *id, mine)
+         {
+            touched.insert(parent);
          }
       }
    }

@@ -46,6 +46,7 @@ use phoenix_runtime::{
       api_path,
       log_response_headers,
       observe_request,
+      observe_send,
       run_response_hooks,
       session_request,
       take_response,
@@ -58,6 +59,7 @@ use phoenix_runtime::{
 use phoenix_sigs::locate::http;
 use serde::Deserialize;
 
+mod answered;
 mod outgoing;
 
 use crate::{
@@ -321,6 +323,16 @@ const _: () = assert!(
    size_of::<StreamedResult>() == http::STREAMED_RESULT_SIZE
       && std::mem::offset_of!(StreamedResult, body_kind) == http::STREAMED_BODY
 );
+
+impl StreamedResult {
+   const PENDING: u64 = u64::MAX;
+   const ERR: u64 = 2;
+   const STREAM_BODY: u64 = 1;
+
+   const fn is_response(&self) -> bool {
+      self.tag != Self::PENDING && self.tag != Self::ERR
+   }
+}
 
 // `send` and `poll` are Rust-ABI trait methods, declared Rust ABI here so the
 // same lowering applies on Win64 and SysV: `send` returns its pointer pair
@@ -844,7 +856,11 @@ unsafe fn finish(
    if let Some(in_flight) = watched
       && !future.data.is_null()
    {
+      let hooked = in_flight.hooked();
       track_response(future.data.addr() as u64, in_flight);
+      if hooked && let Some(Poll::Streamed { status, .. }) = installed.poll {
+         return answered::wrap(future, status);
+      }
    }
 
    future
@@ -880,11 +896,11 @@ mod deferred {
 
    /// A `dyn Future` vtable, whose methods are Rust ABI like `send`.
    #[repr(C)]
-   struct Vtable<P> {
-      drop:  unsafe fn(*mut c_void),
-      size:  usize,
-      align: usize,
-      poll:  P,
+   pub struct Vtable<P> {
+      pub drop:  unsafe fn(*mut c_void),
+      pub size:  usize,
+      pub align: usize,
+      pub poll:  P,
    }
 
    struct Deferred {
@@ -975,7 +991,7 @@ mod deferred {
    }
 
    /// The `poll` in Discord's future's vtable, which may be the detour.
-   const unsafe fn inner_poll<P: Copy>(inner: RawPinnedFuture) -> P {
+   pub const unsafe fn inner_poll<P: Copy>(inner: RawPinnedFuture) -> P {
       // SAFETY: `inner` is a `SendFuture`, whose vtable has this layout.
       unsafe { (*inner.vtable.cast::<Vtable<P>>()).poll }
    }
@@ -995,7 +1011,7 @@ mod deferred {
       }
    }
 
-   const fn pending_streamed() -> StreamedResult {
+   pub const fn pending_streamed() -> StreamedResult {
       StreamedResult {
          tag:       u64::MAX,
          _response: [0; 46],
@@ -1100,10 +1116,6 @@ unsafe fn buffered_poll_detour(future: *mut c_void, cx: *mut c_void) -> Buffered
 }
 
 unsafe fn streamed_poll_detour(future: *mut c_void, cx: *mut c_void) -> StreamedResult {
-   const PENDING: u64 = u64::MAX;
-   const ERR: u64 = 2;
-   const STREAM_BODY: u64 = 1;
-
    let installed = INSTALLED
       .get()
       .expect("poll detours only run after INSTALLED is set");
@@ -1112,16 +1124,17 @@ unsafe fn streamed_poll_detour(future: *mut c_void, cx: *mut c_void) -> Streamed
    };
    // SAFETY: forward to original `SendFuture::poll`.
    let mut result = unsafe { poll(future, cx) };
-   if result.tag == PENDING {
+   if result.tag == StreamedResult::PENDING {
       return result;
    }
-   let Some(in_flight) = take_response(future.addr() as u64).filter(|_| result.tag != ERR) else {
+   let Some(in_flight) = take_response(future.addr() as u64).filter(|_| result.is_response())
+   else {
       return result;
    };
    // SAFETY: `locate` saw `poll` store the `u16` status at `status`, inside the
    // result.
    let status = i32::from(unsafe { ptr::from_ref(&result).byte_add(status).cast::<u16>().read() });
-   if result.body_kind == STREAM_BODY && !result.body.vtable.is_null() {
+   if result.body_kind == StreamedResult::STREAM_BODY && !result.body.vtable.is_null() {
       result.body = body_stream::wrap(result.body, in_flight, status);
    } else if panic::catch_unwind(AssertUnwindSafe(|| {
       run_response_hooks(in_flight, status, Vec::new())
@@ -1135,7 +1148,8 @@ unsafe fn streamed_poll_detour(future: *mut c_void, cx: *mut c_void) -> Streamed
 
 /// A response body stream that collects Discord's chunks, runs the response
 /// hooks on the whole body when it ends, and yields that as one chunk. The
-/// status is already Discord's by then, so hooks change only the body.
+/// status is already Discord's by then, so hooks change only the body, unless
+/// [`answered`] holds the response back until [`body_stream::settle`].
 mod body_stream {
    use std::{
       ffi::c_void,
@@ -1161,6 +1175,7 @@ mod body_stream {
       INSTALLED,
       RawBytes,
       RawPinnedFuture,
+      StreamedResult,
       make_owned_bytes,
    };
 
@@ -1190,6 +1205,8 @@ mod body_stream {
       in_flight: Option<InFlight>,
       status:    i32,
       done:      bool,
+      /// The item [`settle`] polled ahead of Discord.
+      ready:     Option<Item>,
    }
 
    // Size 0 keeps Discord from freeing the box with its allocator, `drop`
@@ -1209,11 +1226,37 @@ mod body_stream {
          in_flight: Some(in_flight),
          status,
          done: false,
+         ready: None,
       });
       RawPinnedFuture {
          data:   Box::into_raw(wrapped).cast(),
          vtable: (&raw const VTABLE).cast(),
       }
+   }
+
+   /// The stream [`wrap`] put in `result`.
+   pub fn hooked(result: &StreamedResult) -> Option<*mut c_void> {
+      (result.body_kind == StreamedResult::STREAM_BODY
+         && ptr::eq(result.body.vtable, (&raw const VTABLE).cast()))
+      .then_some(result.body.data)
+   }
+
+   /// Reads the stream to its end and runs the hooks, `None` while it is
+   /// pending, then the status they answer with. The body comes next.
+   ///
+   /// # Safety
+   ///
+   /// `this` is a live stream from [`hooked`], polled with Discord's context.
+   pub unsafe fn settle(this: *mut c_void, cx: *mut c_void) -> Option<i32> {
+      // SAFETY: the caller's.
+      let item = unsafe { poll_next(this, cx) };
+      if item.tag == PENDING {
+         return None;
+      }
+      // SAFETY: the box `wrap` made.
+      let wrapped = unsafe { &mut *this.cast::<Wrapped>() };
+      wrapped.ready = Some(item);
+      Some(wrapped.status)
    }
 
    const fn inner_vtable(wrapped: &Wrapped) -> &'static Vtable {
@@ -1248,6 +1291,9 @@ mod body_stream {
    unsafe fn poll_next(this: *mut c_void, cx: *mut c_void) -> Item {
       // SAFETY: Discord polls the box `wrap` made.
       let wrapped = unsafe { &mut *this.cast::<Wrapped>() };
+      if let Some(item) = wrapped.ready.take() {
+         return item;
+      }
       if wrapped.done {
          return end();
       }
@@ -1263,11 +1309,12 @@ mod body_stream {
                let hooked = wrapped.in_flight.take().and_then(|in_flight| {
                   let body = original.clone();
                   panic::catch_unwind(AssertUnwindSafe(|| {
-                     run_response_hooks(in_flight, status, body).1
+                     run_response_hooks(in_flight, status, body)
                   }))
                   .ok()
                });
-               let body = hooked.unwrap_or(original);
+               let (status, body) = hooked.unwrap_or((status, original));
+               wrapped.status = status;
                if body.is_empty() {
                   return item;
                }
@@ -1323,6 +1370,9 @@ mod body_stream {
    unsafe fn drop(this: *mut c_void) {
       // SAFETY: `this` is the box `wrap` leaked, dropped once.
       let mut wrapped = unsafe { Box::from_raw(this.cast::<Wrapped>()) };
+      if let Some(item) = wrapped.ready.take().filter(|item| item.tag == CHUNK) {
+         take_chunk(&item, &mut Vec::new());
+      }
       // Discord drops bodies it never reads, like a DELETE's 204, so the hooks
       // still see the response, with what arrived of its body.
       if let Some(in_flight) = wrapped.in_flight.take() {
@@ -1693,10 +1743,12 @@ fn observe(
       },
       RequestAction::Replace(body) => Some(body),
    };
-   (
-      observe_request(method, url, headers, sent.as_deref().unwrap_or(body)),
-      sent,
-   )
+   let body = sent.as_deref().unwrap_or(body);
+   let observed = channel.map_or_else(
+      || observe_request(method, url, headers, body),
+      |channel| observe_send(method, url, headers, body, channel),
+   );
+   (observed, sent)
 }
 
 /// The request hooks' `action` on top of `onSend`'s body.

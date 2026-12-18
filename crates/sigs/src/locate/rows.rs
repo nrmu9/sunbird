@@ -50,8 +50,9 @@ const ID_REACH: usize = 32;
 const CALL_REACH: usize = 40;
 const CHILD_REACH: usize = 400;
 const ENV_REACH: isize = 0x80;
-/// The callee-saved registers a System V closure keeps its environment in.
-const SAVED: [(Reg, Register); 5] = [
+/// The callee-saved registers a System V closure keeps its environment in,
+/// which Win64 calls keep too.
+pub(crate) const SAVED: [(Reg, Register); 5] = [
    (3, Register::RBX),
    (12, Register::R12),
    (13, Register::R13),

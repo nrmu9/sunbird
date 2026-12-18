@@ -73,16 +73,60 @@ pub fn register(svg: &str) -> Option<&'static str> {
 /// one shape tinted a single color, so a page icon takes its own fill the way
 /// phones, which show the SVG as an image, already draw it.
 pub fn fill(svg: &str) -> Option<u32> {
-   let (_, rest) = svg.split_once("fill=\"#")?;
+   first_color(svg, "fill").map(|(_, color)| color)
+}
+
+/// `svg`'s first `fill="#rrggbb"` shapes and its first `stroke="#rrggbb"`
+/// lines apart, each with its color, for a tint to draw one over the other.
+pub fn layers(svg: &str) -> Option<[(IconSpec, u32); 2]> {
+   let (fill, stroke) = (first_color(svg, "fill")?, first_color(svg, "stroke")?);
+   // The tint carries each color's opacity, so the shapes it masks keep none.
+   let opaque = ["fill", "stroke"]
+      .into_iter()
+      .fold(svg.to_owned(), |svg, name| {
+         let key = format!(" {name}-opacity=\"");
+         match svg
+            .split_once(&key)
+            .and_then(|(head, rest)| Some((head, rest.split_once('"')?.1)))
+         {
+            Some((head, tail)) => format!("{head}{tail}"),
+            None => svg,
+         }
+      });
+   let without = |name: &str, hex: &str| {
+      let set = format!("{name}=\"#{hex}\"");
+      IconSpec::Svg(opaque.replace(&set, &format!("{name}=\"none\"")))
+   };
+   Some([
+      (without("fill", fill.0), stroke.1),
+      (without("stroke", stroke.0), fill.1),
+   ])
+}
+
+/// `svg`'s first `name="#rrggbb"`, as its digits and as opaque ARGB.
+#[expect(
+   clippy::cast_possible_truncation,
+   clippy::cast_sign_loss,
+   reason = "the opacity is clamped to 0..=1 first, so the alpha is 0..=255"
+)]
+fn first_color<'s>(svg: &'s str, name: &str) -> Option<(&'s str, u32)> {
+   let (_, rest) = svg.split_once(&format!("{name}=\"#"))?;
    let hex = rest
       .get(..6)
       .filter(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))?;
    if rest.as_bytes().get(6) != Some(&b'"') {
       return None;
    }
-   u32::from_str_radix(hex, 16)
-      .ok()
-      .map(|rgb| 0xFF00_0000 | rgb)
+   u32::from_str_radix(hex, 16).ok().map(|rgb| {
+      let alpha = rest
+         .split_once(&format!("{name}-opacity=\""))
+         .and_then(|(_, rest)| rest.split_once('"'))
+         .and_then(|(opacity, _)| opacity.parse::<f32>().ok())
+         .map_or(0xFF, |opacity| {
+            (opacity.clamp(0.0, 1.0) * 255.0).round() as u32
+         });
+      (hex, alpha << 24 | rgb)
+   })
 }
 
 /// The asset path GPUI's `svg()` draws `icon` from: a plugin's SVG source

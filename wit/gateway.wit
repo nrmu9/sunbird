@@ -47,6 +47,11 @@ interface gateway {
    /// How many friends are online, idle or busy, from READY_SUPPLEMENTAL and the friend presence
    /// updates since. `none` before READY_SUPPLEMENTAL.
    online-friends: func() -> option<u32>;
+
+   /// Asks Discord which of `users` are in `server`, up to 100 of them, as Discord does for people
+   /// it has yet to load. The answer is a GUILD_MEMBERS_CHUNK, which Discord keeps too. Desktop
+   /// only, and `not-in-this-build` elsewhere.
+   request-members: func(server: snowflake, users: list<snowflake>) -> result<_, gateway-error>;
 }
 
 /// Needs the `gateway` grant. Read-only SQL over the client's own cache, at most 10000 rows.

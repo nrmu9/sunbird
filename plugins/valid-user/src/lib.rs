@@ -1,3 +1,5 @@
+mod profile;
+
 use std::{
    cell::{
       OnceCell,
@@ -50,6 +52,10 @@ use sunbird::plugin::{
       Held,
       take,
    },
+   ui::{
+      Mounted,
+      add_mention_hover,
+   },
 };
 use sunbird_sdk::{
    Api,
@@ -65,6 +71,10 @@ const PENDING_MAX: usize = 500;
 // A message with more unknown users than this, like a bot's leaderboard, gets
 // what the cache has and never a request of the plugin's own.
 const ASK_MAX: usize = 3;
+/// The most people the pointer passed over that wait for a lookup.
+const HOVERED_MAX: usize = 5;
+/// How long the next lookup waits after one that asked Discord, in ms.
+const PAUSE: u32 = 300;
 
 #[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
 enum Hook {
@@ -75,6 +85,7 @@ enum Hook {
    Messages,
    Profile,
    Lookup,
+   Mention,
 }
 
 #[derive(Clone, sunbird_sdk::FromJson, sunbird_sdk::ToJson)]
@@ -128,6 +139,29 @@ struct State {
    batch:    Vec<u64>,
    fetch:    VecDeque<u64>,
    fetching: bool,
+   hover:    Hover,
+}
+
+/// Desktop's way in: the pointer entering a mention looks its user up, and
+/// nothing else asks Discord for anyone.
+#[derive(Default)]
+struct Hover {
+   on:      bool,
+   /// Who to look up, next first.
+   queue:   VecDeque<u64>,
+   running: bool,
+   /// Who Discord answered with, as it sent them.
+   fetched: HashMap<u64, String>,
+}
+
+impl Hover {
+   /// Puts `id` next, in place of whoever waited longest when many do.
+   fn ask(&mut self, id: u64) {
+      if self.queue.len() >= HOVERED_MAX {
+         self.queue.pop_back();
+      }
+      self.queue.push_front(id);
+   }
 }
 
 thread_local! {
@@ -135,6 +169,7 @@ thread_local! {
    static HOOKS: RefCell<Vec<Subscription>> = const { RefCell::new(Vec::new()) };
    static INTERCEPTORS: RefCell<Vec<Interceptor>> = const { RefCell::new(Vec::new()) };
    static HELD: RefCell<Option<Held>> = const { RefCell::new(None) };
+   static HOVERS: RefCell<Option<Mounted>> = const { RefCell::new(None) };
 }
 
 fn mention_ids(text: &str, out: &mut Vec<u64>) {
@@ -320,9 +355,25 @@ impl State {
       (mentions, given, unknown)
    }
 
+   /// Looks in Phoenix's own cache, and nowhere else, for whom `message`
+   /// mentions.
+   fn name_cached(&mut self, message: &Value) {
+      let mut ids = Vec::new();
+      mentioned(message, &mut ids);
+      for id in ids {
+         if !self.users.contains_key(&id) {
+            self.queue(id, false);
+         }
+      }
+   }
+
    /// Fills what is known now and waits on the rest, so the message updates
    /// once they arrive.
    fn watch(&mut self, message: &Value, account: &Account) {
+      if self.hover.on {
+         self.name_cached(message);
+         return;
+      }
       let (Some(id), Some(channel)) = (id_of(message, "id"), id_of(message, "channel_id")) else {
          return;
       };
@@ -392,6 +443,96 @@ async fn cached(ids: &[u64]) -> Vec<String> {
    }
 }
 
+/// Hands Discord `user` as a user the gateway changed, which loads them
+/// everywhere they are mentioned at once. False for anyone but `id`, and for
+/// the signed-in user, whom such an event is really about.
+fn load(id: u64, user: &str) -> bool {
+   let sent = Value::parse(user).and_then(|user| id_of(&user, "id"));
+   if sent != Some(id) || current_user().is_none_or(|me| me == id) {
+      return false;
+   }
+   enqueue(Event::UserUpdate.name(), user)
+      .inspect_err(|err| write(Level::Warn, &format!("loading a user: {err:?}")))
+      .is_ok()
+}
+
+/// What `path` answers: its body with a 200, else the status and how long a
+/// 429 asks to wait, in ms.
+async fn read(path: String) -> Result<String, (u16, u32)> {
+   let Ok(response) = get(path).await else {
+      return Err((0, 0));
+   };
+   if response.status == 200 {
+      return Ok(response.body);
+   }
+   let after = Value::parse(&response.body)
+      .and_then(|body| body.get("retry_after"))
+      .and_then(|after| after.number())
+      .unwrap_or(1.0);
+   #[expect(
+      clippy::cast_possible_truncation,
+      clippy::cast_sign_loss,
+      reason = "clamped to what `sleep` takes"
+   )]
+   let after = (after.clamp(0.0, 3600.0) * 1000.0) as u32;
+   Err((response.status, after))
+}
+
+fn profile_of(id: u64) -> String {
+   format!("/users/{id}/profile?with_mutual_guilds=false&with_mutual_friends=false")
+}
+
+/// `id` as `GET /users/{id}` sends them. Accounts Discord refuses that read
+/// with 403 are read from their profile.
+async fn ask(id: u64) -> Result<String, (u16, u32)> {
+   match read(format!("/users/{id}")).await {
+      Err((403, _)) => {
+         let profile = read(profile_of(id)).await?;
+         Value::parse(&profile)
+            .and_then(|profile| profile.get("user"))
+            .map(|user| user.to_text())
+            .ok_or((0, 0))
+      },
+      answer => answer,
+   }
+}
+
+/// Looks up whoever the pointer passed over, latest first, until none wait.
+async fn hovered() {
+   while let Some(id) = STATE.with_borrow_mut(|state| {
+      let id = state.hover.queue.pop_front();
+      state.hover.running = id.is_some();
+      id
+   }) {
+      let known = STATE.with_borrow(|state| state.hover.fetched.get(&id).cloned());
+      let known = match known {
+         Some(user) => Some(user),
+         None => cached(&[id]).await.pop(),
+      };
+      if known.is_some_and(|user| load(id, &user)) {
+         continue;
+      }
+      match ask(id).await {
+         Ok(user) => {
+            if load(id, &user) {
+               STATE.with_borrow_mut(|state| {
+                  if state.hover.fetched.len() >= USERS_MAX {
+                     state.hover.fetched.clear();
+                  }
+                  state.hover.fetched.insert(id, user);
+               });
+            }
+         },
+         Err((429, after)) => {
+            sleep(after).await;
+            STATE.with_borrow_mut(|state| state.hover.ask(id));
+         },
+         Err(_) => {},
+      }
+      sleep(PAUSE).await;
+   }
+}
+
 /// One profile at a time, since Discord rate limits them hard. `/users/{id}`
 /// answers user accounts with 403, and the profile works for them.
 async fn fetch() {
@@ -403,8 +544,7 @@ async fn fetch() {
       }) else {
          return;
       };
-      let path = format!("/users/{id}/profile?with_mutual_guilds=false&with_mutual_friends=false");
-      let (status, body) = match get(path).await {
+      let (status, body) = match get(profile_of(id)).await {
          Ok(response) => (response.status, Value::parse(&response.body)),
          Err(_) => (0, None),
       };
@@ -439,12 +579,27 @@ struct ValidUser;
 #[sunbird_sdk::plugin(
    grants: [rewrite, discord_write],
    description: "Fixes mentions of people Phoenix hasn't loaded showing up as @unknown-user",
-   version: "1.1.1",
+   version: "1.2.0",
+   min_sunbird: "2026.12.18.0650",
    author: "yuax",
    tags: Hook,
 )]
 impl Plugin for ValidUser {
    async fn init() -> Result<(), String> {
+      // Where no hover tells who to look up, as on phones, the plugin looks
+      // people up as their messages come.
+      match add_mention_hover(Hook::Mention.into()) {
+         Ok(hovers) => {
+            HOVERS.set(Some(hovers));
+            STATE.with_borrow_mut(|state| state.hover.on = true);
+         },
+         Err(err) => {
+            write(
+               Level::Info,
+               &format!("looking people up without a hover: {}", err.name()),
+            );
+         },
+      }
       let all = Filter {
          channel: None,
          guild:   None,
@@ -513,16 +668,33 @@ impl Plugin for ValidUser {
 
    async fn discord_rewrite_response(
       tag: Hook,
-      _request: Request,
+      request: Request,
       status: u16,
       body: &Body,
    ) -> Option<Response> {
+      if tag == Hook::Profile && (400..500).contains(&status) && status != 429 {
+         return STATE.with_borrow(|state| {
+            let user = state.hover.fetched.get(&request.user?)?;
+            Some(Response {
+               status: 200,
+               body:   profile::deduced(user)?,
+            })
+         });
+      }
       if status != 200 {
          return None;
       }
       if tag == Hook::Profile {
          let user = body.json()?.get("user");
-         STATE.with_borrow_mut(|state| state.learn(user, &Account::default()));
+         STATE.with_borrow_mut(|state| {
+            let text = user.as_ref().map(|user| user.to_text());
+            let known = state.learn(user, &Account::default());
+            if state.hover.on
+               && let (Some(text), Some(id)) = (text, known.and_then(|user| user.id.parse().ok()))
+            {
+               load(id, &text);
+            }
+         });
          return None;
       }
       let list = body.json()?.items();
@@ -540,6 +712,16 @@ impl Plugin for ValidUser {
       None
    }
 
+   async fn mention_hovered(_tag: Hook, user: u64) {
+      let start = STATE.with_borrow_mut(|state| {
+         state.hover.ask(user);
+         !std::mem::replace(&mut state.hover.running, true)
+      });
+      if start {
+         hovered().await;
+      }
+   }
+
    async fn deferred(tag: Hook, _id: u64) {
       if tag != Hook::Lookup {
          return;
@@ -549,7 +731,12 @@ impl Plugin for ValidUser {
       let start = STATE.with_borrow_mut(|state| {
          let account = Account::default();
          for text in rows {
-            state.learn(Value::parse(&text), &account);
+            let user = state.learn(Value::parse(&text), &account);
+            if state.hover.on
+               && let Some(id) = user.and_then(|user| user.id.parse().ok())
+            {
+               load(id, &text);
+            }
          }
          for id in ids {
             match state.pending.get(&id) {

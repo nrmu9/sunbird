@@ -15,6 +15,7 @@
 pub mod actions;
 pub mod appearance;
 pub mod completions;
+pub mod folds;
 mod bindings;
 pub mod commands;
 pub mod decorations;
@@ -218,6 +219,7 @@ pub struct Shared {
    name:        String,
    permissions: Arc<Permissions>,
    specs:       Mutex<Vec<bindings::sunbird::plugin::settings::Spec>>,
+   sliders:     Mutex<Vec<bindings::sunbird::plugin::settings::Slider>>,
    shortcuts:   Mutex<Vec<bindings::sunbird::plugin::settings::Shortcut>>,
    chosen:      Mutex<BTreeMap<String, Chosen>>,
    storage:     PathBuf,
@@ -251,11 +253,18 @@ pub struct Exports {
    ui:            Option<handlers::ui_handler::Guest>,
    menu:          Option<handlers::menu_handler::Guest>,
    click:         Option<handlers::click_handler::Guest>,
+   edited:        Option<handlers::edited_handler::Guest>,
+   mention:       Option<handlers::mention_handler::Guest>,
+   note:          Option<handlers::note_handler::Guest>,
+   button:        Option<handlers::button_handler::Guest>,
+   lens:          Option<handlers::lens_handler::Guest>,
+   image_menu:    Option<handlers::image_menu_handler::Guest>,
    gateway:       Option<handlers::gateway_handler::Guest>,
    rewrite:       Option<handlers::rewrite_handler::Guest>,
    discord:       Option<handlers::discord_handler::Guest>,
    discord_write: Option<handlers::discord_write_handler::Guest>,
    messages:      Option<handlers::messages_handler::Guest>,
+   send_later:    Option<handlers::send_later_handler::Guest>,
    commands:      Option<handlers::commands_handler::Guest>,
    arguments:     Option<handlers::arguments_handler::Guest>,
    suggestions:   Option<handlers::suggestions_handler::Guest>,
@@ -290,11 +299,18 @@ impl Exports {
          ui:            optional!(ui_handler),
          menu:          optional!(menu_handler),
          click:         optional!(click_handler),
+         edited:        optional!(edited_handler),
+         mention:       optional!(mention_handler),
+         note:          optional!(note_handler),
+         button:        optional!(button_handler),
+         lens:          optional!(lens_handler),
+         image_menu:    optional!(image_menu_handler),
          gateway:       optional!(gateway_handler),
          rewrite:       optional!(rewrite_handler),
          discord:       optional!(discord_handler),
          discord_write: optional!(discord_write_handler),
          messages:      optional!(messages_handler),
+         send_later:    optional!(send_later_handler),
          commands:      optional!(commands_handler),
          arguments:     optional!(arguments_handler),
          suggestions:   optional!(suggestions_handler),
@@ -500,6 +516,23 @@ fn hash(value: &impl std::hash::Hash) -> u64 {
       DefaultHasher,
    };
    BuildHasherDefault::<DefaultHasher>::default().hash_one(value)
+}
+
+/// Tells the plugin of `session` that setting `key` now has `value`.
+fn tell_change(session: &Arc<Session>, key: String, value: Chosen) {
+   session.run(Box::new(move |accessor, instance| {
+      Box::pin(async move {
+         accessor.with(|mut access| access.get().sync_holds());
+         match instance.settings.as_ref() {
+            Some(handler) => {
+               handler
+                  .call_on_change(accessor, key, imports::value_of(&value))
+                  .await
+            },
+            None => Ok(()),
+         }
+      })
+   }));
 }
 
 impl Host {
@@ -805,10 +838,11 @@ impl Host {
          shared: Arc::new(Shared {
             name:        name.to_owned(),
             permissions: Arc::new(permissions),
-            specs:       Mutex::new(Vec::new()),
-            shortcuts:   Mutex::new(Vec::new()),
-            chosen:      Mutex::new(chosen),
-            stored:      imports::stored(&storage),
+            specs: Mutex::new(Vec::new()),
+            sliders: Mutex::new(Vec::new()),
+            shortcuts: Mutex::new(Vec::new()),
+            chosen: Mutex::new(chosen),
+            stored: imports::stored(&storage),
             storage,
             io:          Mutex::default(),
          }),
@@ -1146,23 +1180,9 @@ impl Host {
       };
       lock(&plugin.shared.chosen).insert(key.to_owned(), value.clone());
       plugin.shared.redact_secrets();
-      let key = key.to_owned();
-      let Some(session) = plugin.session() else {
-         return;
-      };
-      session.run(Box::new(move |accessor, instance| {
-         Box::pin(async move {
-            accessor.with(|mut access| access.get().sync_holds());
-            match instance.settings.as_ref() {
-               Some(handler) => {
-                  handler
-                     .call_on_change(accessor, key, imports::value_of(&value))
-                     .await
-               },
-               None => Ok(()),
-            }
-         })
-      }));
+      if let Some(session) = plugin.session() {
+         tell_change(&session, key.to_owned(), value);
+      }
    }
 
    pub fn press(&self, name: &str, key: &str) {
@@ -1326,6 +1346,7 @@ impl Plugin {
 
    fn info(&self) -> PluginInfo {
       let specs = lock(&self.shared.specs).clone();
+      let sliders = lock(&self.shared.sliders).clone();
       // Phones have no keyboard shortcuts to change.
       let shortcuts = if cfg!(any(target_os = "android", target_os = "ios")) {
          Vec::new()
@@ -1346,7 +1367,17 @@ impl Plugin {
          header: self.header.clone(),
          settings: specs
             .iter()
-            .map(|spec| imports::setting_of(spec, chosen.get(&spec.key)))
+            .map(|spec| {
+               Setting {
+                  slider: sliders
+                     .iter()
+                     .find(|slider| slider.key == spec.key)
+                     .and_then(|track| {
+                        crate::SettingSlider::new(track.min, track.max, track.step, &track.marks)
+                     }),
+                  ..imports::setting_of(spec, chosen.get(&spec.key))
+               }
+            })
             .chain(
                shortcuts
                   .iter()

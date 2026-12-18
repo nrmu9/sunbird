@@ -203,9 +203,11 @@ pub struct GuildSettings {
 /// `GET /users/@me/relationships` do not.
 #[derive(Serialize, Deserialize)]
 pub struct Relationship {
-   pub id:   String,
+   pub id:       String,
    #[serde(rename = "type")]
-   pub kind: u8,
+   pub kind:     u8,
+   /// The name the account gave this friend.
+   pub nickname: Option<String>,
 }
 
 /// The `user_settings_proto` row holding the account's

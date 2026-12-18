@@ -3,6 +3,7 @@
 
 use std::{
    collections::{
+      BTreeMap,
       BTreeSet,
       VecDeque,
    },
@@ -19,6 +20,7 @@ use std::{
       MutexGuard,
       PoisonError,
    },
+   time::Duration,
 };
 
 use phoenix_hook::image::Image;
@@ -27,14 +29,19 @@ use phoenix_runtime::{
    ButtonSpec,
    ChoiceSpec,
    CommandRefusal,
+   Decoration,
    DmListLayoutSpec,
    Face,
    HeldKeys,
    Here,
    Holding,
+   ImageControl,
+   ImageLens,
    Look,
    LookError,
+   MenuSide,
    MenuTarget,
+   MessageFold,
    MountSlot,
    Notice,
    PageControl,
@@ -52,6 +59,7 @@ use phoenix_runtime::{
    WasmCompletions,
    WasmDecorator,
    WasmGifAction,
+   WasmImageRow,
    WasmTab,
    account::FrontAccount,
    capabilities::{
@@ -95,12 +103,19 @@ struct State {
    host:     Host,
    /// Menu rows by the menu they sit in, with their labels.
    actions:  Vec<(MenuTarget, String, u64)>,
+   /// Where rows asked to be next to Discord's own, by the rows' ids.
+   places:   BTreeMap<u64, (MenuSide, String)>,
    /// The status each scripted Discord request gets.
    replies:  Vec<(Api, u16)>,
+   /// The status its next request gets instead.
+   once:     Vec<(Api, u16)>,
    requests: Vec<Api>,
+   /// Who the plugins had Discord look up in which server.
+   members:  Vec<(u64, Vec<u64>)>,
    toasts:   Vec<String>,
    /// The links the plugins opened in the browser.
    opened:   Vec<String>,
+   tooltips: Vec<(u64, String)>,
    copied:   Vec<String>,
    /// Text the plugins typed into the message box, oldest first.
    composed: Vec<String>,
@@ -118,6 +133,8 @@ struct State {
    panel:    Option<PanelSpec>,
    /// The custom Home DM list layout when a plugin holds it.
    dm_list:  Option<(u64, DmListLayoutSpec)>,
+   /// The messages plugins fold into one row, with the texts of that row.
+   folds:    Vec<(MessageFold, Vec<u64>)>,
    /// The page the plugins last opened, as last drawn.
    page:     Option<(u64, PageSpec)>,
    /// The options the user takes in the pickers still to come.
@@ -126,6 +143,10 @@ struct State {
    buttons:  Vec<(MountSlot, ButtonSpec, u64)>,
    /// The keys the user holds down.
    held:     HeldKeys,
+   /// The lens over the media viewer's picture.
+   lens:     Option<ImageLens>,
+   /// The rows in the menu on it.
+   image:    Vec<WasmImageRow>,
    discord:  Discord,
 }
 
@@ -155,7 +176,9 @@ impl Host {
       Self::Windows,
    ];
 
-   const fn desktop(self) -> bool {
+   /// Whether it is a desktop client.
+   #[must_use]
+   pub const fn desktop(self) -> bool {
       match self {
          Self::Linux | Self::Macos | Self::Windows => true,
          Self::Android | Self::Ios => false,
@@ -165,6 +188,13 @@ impl Host {
    fn desktop_ui(self) -> Result<(), UiRefusal> {
       self
          .desktop()
+         .then_some(())
+         .ok_or(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// For what the desktop runtime has on x86-64 alone.
+   fn x86_desktop_ui(self) -> Result<(), UiRefusal> {
+      matches!(self, Self::Linux | Self::Windows)
          .then_some(())
          .ok_or(UiRefusal::NotOnThisPlatform)
    }
@@ -234,10 +264,14 @@ impl Recorder {
             kept:     BTreeSet::new(),
             host:     Host::Linux,
             actions:  Vec::new(),
+            places:   BTreeMap::new(),
             replies:  Vec::new(),
+            once:     Vec::new(),
             requests: Vec::new(),
+            members:  Vec::new(),
             toasts:   Vec::new(),
             opened:   Vec::new(),
+            tooltips: Vec::new(),
             copied:   Vec::new(),
             composed: Vec::new(),
             banners:  Vec::new(),
@@ -247,10 +281,13 @@ impl Recorder {
             web:      Vec::new(),
             panel:    None,
             dm_list:  None,
+            folds:    Vec::new(),
             page:     None,
             picks:    VecDeque::new(),
             buttons:  Vec::new(),
             held:     HeldKeys::default(),
+            lens:     None,
+            image:    Vec::new(),
             discord:  Discord::default(),
          }
       }))
@@ -263,6 +300,15 @@ impl Recorder {
 
    pub fn reply(&self, request: Api, status: u16) {
       self.with(|state| state.replies.push((request, status)));
+   }
+
+   pub fn reply_once(&self, request: Api, status: u16) {
+      self.with(|state| state.once.push((request, status)));
+   }
+
+   /// Where row `action` asked to be.
+   pub fn place(&self, action: u64) -> Option<(MenuSide, String)> {
+      self.with(|state| state.places.get(&action).cloned())
    }
 
    /// The id and label of the row the plugins last added to `menu`.
@@ -306,6 +352,10 @@ impl Recorder {
       self.with(|state| run(&mut state.discord))
    }
 
+   pub fn members_asked(&self) -> Vec<(u64, Vec<u64>)> {
+      self.with(|state| state.members.clone())
+   }
+
    pub fn requests(&self) -> Vec<Api> {
       self.with(|state| state.requests.clone())
    }
@@ -316,6 +366,15 @@ impl Recorder {
 
    pub fn panel(&self) -> Option<PanelSpec> {
       self.with(|state| state.panel.clone())
+   }
+
+   pub fn folded(&self, id: u64) -> bool {
+      self.with(|state| {
+         state
+            .folds
+            .iter()
+            .any(|(_, messages)| messages.contains(&id))
+      })
    }
 
    pub fn dm_list(&self) -> Option<DmListLayoutSpec> {
@@ -364,6 +423,31 @@ impl Recorder {
 
    pub fn hold(&self, held: HeldKeys) {
       self.with(|state| state.held = held);
+   }
+
+   pub fn tooltips(&self, button: u64) -> Vec<String> {
+      self.with(|state| {
+         state
+            .tooltips
+            .iter()
+            .filter(|(id, _)| *id == button)
+            .map(|(_, text)| text.clone())
+            .collect()
+      })
+   }
+
+   pub fn lens(&self) -> Option<ImageLens> {
+      self.with(|state| state.lens)
+   }
+
+   pub fn image_rows(&self) -> Vec<(String, ImageControl, u64)> {
+      self.with(|state| {
+         state
+            .image
+            .iter()
+            .map(|row| (row.label.clone(), row.control.clone(), row.id))
+            .collect()
+      })
    }
 
    pub fn toasts(&self) -> Vec<String> {
@@ -471,12 +555,15 @@ impl Platform for Recorder {
 
       let answer = request.answer();
       let status = self.with(|state| {
-         let status = state
-            .replies
-            .iter()
-            .rev()
-            .find(|(known, _)| *known == request)
-            .map(|(_, status)| *status);
+         let once = state.once.iter().position(|(known, _)| *known == request);
+         let status = once.map(|at| state.once.remove(at).1).or_else(|| {
+            state
+               .replies
+               .iter()
+               .rev()
+               .find(|(known, _)| *known == request)
+               .map(|(_, status)| *status)
+         });
          state.requests.push(request);
          status
       });
@@ -560,6 +647,12 @@ impl Platform for Recorder {
 
    fn refresh(&self) {}
 
+   fn drawn_message(&self, id: u64) -> Option<std::sync::Arc<str>> {
+      self
+         .with(|state| state.discord.message_json(id))
+         .map(Into::into)
+   }
+
    fn toast(&self, message: &str) {
       record(format!("toast {message:?}"));
       self.with(|state| state.toasts.push(message.to_owned()));
@@ -603,6 +696,38 @@ impl Platform for Recorder {
             .push((action.target, action.row.label.clone(), action.id));
       });
       Ok(())
+   }
+
+   fn place_action(&self, id: u64, side: MenuSide, row: &str) -> Result<(), UiRefusal> {
+      self.asked(format!("place_action {id} {side:?} {row}"), |host| {
+         if host.desktop() {
+            Ok(())
+         } else {
+            side.on_mobile(row)
+         }
+      })?;
+      self.with(|state| state.places.insert(id, (side, row.to_owned())));
+      Ok(())
+   }
+
+   fn supports_decoration(&self, decoration: Decoration) -> Result<(), UiRefusal> {
+      self.with(|state| {
+         if matches!(
+            decoration,
+            Decoration::TimeoutTooltip
+               | Decoration::MessageEdits
+               | Decoration::MessageRow
+               | Decoration::MessageToolbar
+               | Decoration::MessageMedia
+               | Decoration::MessageNote
+               | Decoration::AuthorText
+               | Decoration::ReplyAuthorText
+         ) && !state.host.desktop()
+         {
+            return Err(UiRefusal::NotOnThisPlatform);
+         }
+         Ok(())
+      })
    }
 
    fn decorator_added(&self, decorator: &WasmDecorator) {
@@ -678,6 +803,28 @@ impl Platform for Recorder {
       record(format!("remove_dm_list {id:?}"));
       self.free(&format!("dm_list {id}"));
       self.with(|state| state.dm_list.take_if(|(held, _)| *held == id));
+   }
+
+   fn fold_added(&self, fold: MessageFold) -> Result<(), UiRefusal> {
+      self.asked(format!("fold_added {fold:?}"), Host::desktop_ui)?;
+      self.keep(format!("fold {}", fold.id));
+      self.with(|state| state.folds.push((fold, Vec::new())));
+      Ok(())
+   }
+
+   fn fold_updated(&self, id: u64, messages: Vec<u64>) {
+      record(format!("fold_updated {id:?} {messages:?}"));
+      self.with(|state| {
+         if let Some((_, held)) = state.folds.iter_mut().find(|(fold, _)| fold.id == id) {
+            *held = messages;
+         }
+      });
+   }
+
+   fn fold_removed(&self, id: u64) {
+      record(format!("fold_removed {id:?}"));
+      self.free(&format!("fold {id}"));
+      self.with(|state| state.folds.retain(|(fold, _)| fold.id != id));
    }
 
    fn update_page(&self, id: u64, page: &PageSpec) {
@@ -796,6 +943,14 @@ impl Platform for Recorder {
       Ok(())
    }
 
+   fn request_members(&self, server: u64, users: &[u64]) -> bool {
+      record(format!("request_members {server} {users:?}"));
+      self.with(|state| {
+         state.members.push((server, users.to_vec()));
+         state.host.desktop()
+      })
+   }
+
    fn insert_composer(&self, text: &str) -> Result<(), UiRefusal> {
       record(format!("insert_composer {text:?}"));
       self.with(|state| state.composed.push(text.to_owned()));
@@ -820,15 +975,73 @@ impl Platform for Recorder {
       Ok(())
    }
 
+   fn open_image(&self, url: &str) -> Result<(), UiRefusal> {
+      self.asked(format!("open_image {url:?}"), Host::desktop_ui)?;
+      self.with(|state| state.opened.push(url.to_owned()));
+      Ok(())
+   }
+
    fn double_taps(&self, on: bool) -> Result<(), UiRefusal> {
       record(format!("double_taps {on:?}"));
       self.set("double taps".to_owned(), on);
       Ok(())
    }
 
+   fn edited_clicks(&self, on: bool) -> Result<(), UiRefusal> {
+      self.asked(format!("edited_clicks {on:?}"), Host::desktop_ui)?;
+      self.set("edited clicks".to_owned(), on);
+      Ok(())
+   }
+
+   fn mention_hovers(&self, on: bool) -> Result<(), UiRefusal> {
+      self.asked(format!("mention_hovers {on:?}"), Host::x86_desktop_ui)?;
+      self.set("mention hovers".to_owned(), on);
+      Ok(())
+   }
+
+   fn image_lens(&self, lens: Option<ImageLens>) -> Result<(), UiRefusal> {
+      if let Some(lens) = lens {
+         self.asked(format!("image_lens {lens:?}"), |host| {
+            if lens.nearest && !matches!(host, Host::Windows) {
+               return Err(UiRefusal::NotOnThisPlatform);
+            }
+            host.desktop_ui()
+         })?;
+      }
+      self.set("image lens".to_owned(), lens.is_some());
+      self.with(|state| state.lens = lens);
+      Ok(())
+   }
+
+   fn image_row_added(&self, row: &WasmImageRow) -> Result<(), UiRefusal> {
+      self.asked(format!("image_row_added {row:?}"), Host::desktop_ui)?;
+      self.set(format!("image row {}", row.id), true);
+      self.with(|state| state.image.push(row.clone()));
+      Ok(())
+   }
+
+   fn image_row_removed(&self, id: u64) {
+      record(format!("image_row_removed {id}"));
+      self.set(format!("image row {id}"), false);
+      self.with(|state| state.image.retain(|row| row.id != id));
+   }
+
    fn message_clicks(&self, on: bool) -> Result<(), UiRefusal> {
       self.asked(format!("message_clicks {on:?}"), Host::desktop_ui)?;
       self.set("message clicks".to_owned(), on);
+      Ok(())
+   }
+
+   fn holds_sends(&self) -> Result<(), UiRefusal> {
+      self.asked("holds_sends".to_owned(), Host::desktop_ui)
+   }
+
+   fn show_tooltip(&self, id: u64, text: &str, time: Duration) -> Result<(), UiRefusal> {
+      self.asked(
+         format!("show_tooltip {id} {text:?} {time:?}"),
+         Host::desktop_ui,
+      )?;
+      self.with(|state| state.tooltips.push((id, text.to_owned())));
       Ok(())
    }
 
@@ -894,10 +1107,12 @@ impl Platform for Recorder {
 
    fn page_control(&self, control: PageControl) -> Result<(), UiRefusal> {
       self.asked(format!("page_control {control:?}"), |host| {
-         if host.desktop() {
-            Ok(())
-         } else {
+         if !host.desktop() {
             control.on_mobile()
+         } else if control == PageControl::UserMenu && matches!(host, Host::Macos) {
+            Err(UiRefusal::NotOnThisPlatform)
+         } else {
+            Ok(())
          }
       })
    }

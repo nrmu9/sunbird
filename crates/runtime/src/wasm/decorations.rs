@@ -17,12 +17,15 @@ use wasmtime::component::Resource;
 use crate::{
    Decoration,
    Glyph,
+   Note,
+   NoteRun,
    Piece,
    Rendered,
    WasmDecorator,
    wasm::{
       Guest,
       bindings::sunbird::plugin::ui,
+      imports::refusal,
       lock,
       session::{
          Busy,
@@ -40,7 +43,7 @@ struct Registration {
 static REGISTRATIONS: Mutex<Vec<Registration>> = Mutex::new(Vec::new());
 /// Registrations per [`Decoration`], read on Discord's render paths without
 /// the lock.
-static COUNTS: [AtomicUsize; 10] = [const { AtomicUsize::new(0) }; 10];
+static COUNTS: [AtomicUsize; 20] = [const { AtomicUsize::new(0) }; 20];
 
 const fn slot(decoration: Decoration) -> usize {
    match decoration {
@@ -54,11 +57,21 @@ const fn slot(decoration: Decoration) -> usize {
       Decoration::ProfileSection => 7,
       Decoration::MessageContentMarkup => 8,
       Decoration::MessageText => 9,
+      Decoration::TimeoutTooltip => 10,
+      Decoration::MessageEdits => 11,
+      Decoration::MessageRow => 12,
+      Decoration::MessageToolbar => 13,
+      Decoration::MessageMedia => 14,
+      Decoration::MessageNote => 15,
+      Decoration::AuthorText => 16,
+      Decoration::ReplyAuthorText => 17,
+      Decoration::DmName => 18,
+      Decoration::NameOutsideDms => 19,
    }
 }
 
-/// The places `ui.decorate` takes by name. Profile sections come through
-/// `add-profile-section` instead.
+/// The places `ui.decorate` takes by name. Profile sections and notes come
+/// through `add-profile-section` and `add-message-note` instead.
 #[must_use]
 pub fn named(name: &str) -> Option<Decoration> {
    Some(match name {
@@ -71,6 +84,15 @@ pub fn named(name: &str) -> Option<Decoration> {
       "channel-start" => Decoration::ChannelStart,
       "channel-end" => Decoration::ChannelEnd,
       "server-tooltip" => Decoration::ServerTooltip,
+      "timeout-tooltip" => Decoration::TimeoutTooltip,
+      "message-edits" => Decoration::MessageEdits,
+      "message-row" => Decoration::MessageRow,
+      "message-toolbar" => Decoration::MessageToolbar,
+      "message-media" => Decoration::MessageMedia,
+      "author-text" => Decoration::AuthorText,
+      "reply-author-text" => Decoration::ReplyAuthorText,
+      "dm-name" => Decoration::DmName,
+      "name-outside-dms" => Decoration::NameOutsideDms,
       _ => return None,
    })
 }
@@ -97,6 +119,9 @@ impl Guest {
       title: String,
    ) -> Result<Resource<Decorator>, ui::UiError> {
       static NEXT: AtomicU64 = AtomicU64::new(1);
+      if let Some(platform) = crate::platform() {
+         platform.supports_decoration(decoration).map_err(refusal)?;
+      }
       let id = NEXT.fetch_add(1, Ordering::Relaxed);
       let decorator = WasmDecorator {
          id,
@@ -195,7 +220,7 @@ pub fn render_one(decorator: u64, id: u64) -> Result<Option<Rendered>, Busy> {
 }
 
 fn render_one_with(decorator: u64, id: u64, wait: bool) -> Result<Option<Rendered>, Busy> {
-   let Some((session, tag, priority)) = lock(&REGISTRATIONS)
+   let Some((session, tag, priority, decoration)) = lock(&REGISTRATIONS)
       .iter()
       .find(|registration| registration.decorator.id == decorator)
       .map(|registration| {
@@ -203,6 +228,7 @@ fn render_one_with(decorator: u64, id: u64, wait: bool) -> Result<Option<Rendere
             registration.session.clone(),
             registration.tag,
             registration.decorator.priority,
+            registration.decorator.decoration,
          )
       })
    else {
@@ -211,6 +237,26 @@ fn render_one_with(decorator: u64, id: u64, wait: bool) -> Result<Option<Rendere
    let Some(session) = session.upgrade() else {
       return Ok(None);
    };
+   if decoration == Decoration::MessageNote {
+      let note = session.blocking_or_busy(wait, async |accessor, exports| {
+         match exports.note.as_ref() {
+            Some(handler) => handler.call_render_note(accessor, tag, id).await,
+            None => Ok(None),
+         }
+      })?;
+      return Ok(note.flatten().map(|note| {
+         Rendered {
+            priority,
+            pieces: Vec::new(),
+            tint: None,
+            note: Some(Note {
+               decorator,
+               runs: note.runs.into_iter().map(NoteRun::from).collect(),
+               italic: note.italic,
+            }),
+         }
+      }));
+   }
    let call = async |accessor: &wasmtime::component::Accessor<crate::wasm::Guest>,
                      exports: &crate::wasm::Exports| match exports.ui.as_ref() {
       Some(handler) => handler.call_render(accessor, tag, id).await,
@@ -231,11 +277,59 @@ fn render_one_with(decorator: u64, id: u64, wait: bool) -> Result<Option<Rendere
       })
       .filter(|piece| !piece.text.is_empty() || !piece.icons.is_empty())
       .collect::<Vec<_>>();
-   Ok((!pieces.is_empty() || rendered.tint.is_some()).then_some(Rendered {
+   // Answering at all is what hides a toolbar's buttons and grays pictures.
+   let draws = !pieces.is_empty()
+      || rendered.tint.is_some()
+      || matches!(
+         decoration,
+         Decoration::MessageToolbar | Decoration::MessageMedia
+      );
+   Ok(draws.then_some(Rendered {
       priority,
       pieces,
       tint: rendered.tint,
+      note: None,
    }))
+}
+
+/// Tells the plugin behind note `decorator` about a press on its `link` under
+/// `message`.
+pub fn note_pressed(decorator: u64, message: u64, link: u32) {
+   let Some((session, tag)) = lock(&REGISTRATIONS)
+      .iter()
+      .find(|registration| registration.decorator.id == decorator)
+      .and_then(|registration| Some((registration.session.upgrade()?, registration.tag)))
+   else {
+      return;
+   };
+   session.run(Box::new(move |accessor, exports| {
+      Box::pin(async move {
+         match exports.note.as_ref() {
+            Some(handler) => {
+               handler
+                  .call_note_link_pressed(accessor, tag, message, link)
+                  .await
+            },
+            None => Ok(()),
+         }
+      })
+   }));
+}
+
+impl From<ui::NoteRun> for NoteRun {
+   fn from(run: ui::NoteRun) -> Self {
+      match run {
+         ui::NoteRun::Text(text) => Self::Text(text),
+         ui::NoteRun::Markup(text) => Self::Markup(text),
+         ui::NoteRun::Icon(icon) => Self::Icon(icon.into()),
+         ui::NoteRun::Link(link) => {
+            Self::Link {
+               text: link.text,
+               id:   link.id,
+            }
+         },
+      }
+   }
 }
 
 impl From<ui::Glyph> for Glyph {

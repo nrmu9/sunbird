@@ -4,6 +4,8 @@
 #[cfg(desktop_locators)]
 pub mod abi;
 #[cfg(desktop_locators)]
+pub mod author_text;
+#[cfg(desktop_locators)]
 pub mod autocomplete;
 #[cfg(desktop_locators)]
 pub mod badge;
@@ -40,9 +42,13 @@ pub mod serde_layout;
 #[cfg(desktop_locators)]
 pub mod debug_layout;
 #[cfg(desktop_locators)]
+pub mod folds;
+#[cfg(desktop_locators)]
 pub mod folder_icon;
 #[cfg(desktop_locators)]
 pub mod elements;
+#[cfg(desktop_locators)]
+pub mod mouse_input;
 #[cfg(desktop_locators)]
 pub mod paint;
 #[cfg(desktop_locators)]
@@ -68,6 +74,8 @@ pub mod http;
 #[cfg(desktop_locators)]
 pub mod image;
 #[cfg(desktop_locators)]
+pub mod image_menu;
+#[cfg(desktop_locators)]
 pub mod macos;
 #[cfg(desktop_locators)]
 pub mod media_viewer;
@@ -76,10 +84,14 @@ pub mod message;
 #[cfg(desktop_locators)]
 pub mod message_fade;
 #[cfg(desktop_locators)]
+pub mod message_toolbar;
+#[cfg(desktop_locators)]
 pub mod modal;
 pub mod menu;
 #[cfg(desktop_locators)]
 pub mod pending;
+#[cfg(x86_desktop)]
+pub mod picture_draw;
 #[cfg(desktop_locators)]
 pub mod profile_roles;
 #[cfg(desktop_locators)]
@@ -90,6 +102,8 @@ pub mod rail;
 pub mod reactions;
 #[cfg(desktop_locators)]
 pub mod ready;
+#[cfg(desktop_locators)]
+pub mod role_colors;
 #[cfg(desktop_locators)]
 pub mod rows;
 #[cfg(desktop_locators)]
@@ -112,6 +126,10 @@ pub mod sticker;
 pub mod svg;
 #[cfg(desktop_locators)]
 pub mod stream;
+#[cfg(desktop_locators)]
+pub mod unknown_mention;
+#[cfg(x86_desktop)]
+pub mod user_menu;
 #[cfg(desktop_locators)]
 pub mod user_link;
 #[cfg(desktop_locators)]
@@ -723,6 +741,33 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "author text",
+      families: DESKTOP,
+      run:      |ix| {
+         if !matches!(ix.isa, crate::index::Isa::X86_64 { .. }) {
+            return Ok("unsupported desktop target".to_owned());
+         }
+         let header = header::message_header(ix)?;
+         let text = header::node_text(ix, &header)?;
+         author_text::header(ix, &header, &text).map(|found| format!("{found:x?}"))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "reply author text",
+      families: DESKTOP,
+      run:      |ix| {
+         if !matches!(ix.isa, crate::index::Isa::X86_64 { .. }) {
+            return Ok("unsupported desktop target".to_owned());
+         }
+         let header = header::message_header(ix)?;
+         let text = header::node_text(ix, &header)?;
+         let author = author_text::header(ix, &header, &text)?;
+         author_text::reply(ix, &header, &text, author.color).map(|found| format!("{found:x?}"))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "composer gift",
       families: DESKTOP,
       run:      |ix| composer::composer_gift(ix).map(|patch| format!("{patch:x?}")),
@@ -885,9 +930,84 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "member role color",
+      families: DESKTOP,
+      run:      |ix| role_colors::member_color(ix).map(|found| format!("{found:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "mention style",
+      families: DESKTOP,
+      run:      |ix| role_colors::mention_style(ix).map(|found| format!("{found:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "composer mention",
+      families: DESKTOP,
+      run:      |ix| role_colors::composer_mention(ix).map(|found| format!("{found:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "member list role header",
+      families: DESKTOP,
+      run:      |ix| {
+         let text = header::node_text(ix, &header::message_header(ix)?)?;
+         role_colors::member_group(ix, text.color).map(|found| format!("{found:x?}"))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "role lookup",
+      families: DESKTOP,
+      run:      |ix| role_colors::role_by_id(ix).map(|found| format!("{found:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "voice user name",
+      families: DESKTOP,
+      run:      |ix| role_colors::voice_name(ix).map(|found| format!("{found:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "reactor name",
+      families: DESKTOP,
+      run:      |ix| role_colors::reactor_name(ix).map(|found| format!("{found:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "poll voter name",
+      families: DESKTOP,
+      run:      |ix| role_colors::voter_name(ix).map(|found| format!("{found:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "unloaded user check",
       families: DESKTOP,
       run:      |ix| user_link::open_unloaded_users(ix).map(|patch| format!("{patch:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "unloaded user mention",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == crate::index::Isa::Aarch64 {
+            Ok("arm64 not supported yet".to_owned())
+         } else {
+            unknown_mention::unknown_mention(ix).map(|found| format!("{found:x?}"))
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "styled text",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == crate::index::Isa::Aarch64 {
+            Ok("arm64 not supported yet".to_owned())
+         } else {
+            unknown_mention::styled_text(ix).map(|found| format!("{found:x?}"))
+         }
+      },
    },
    #[cfg(desktop_locators)]
    Locator {
@@ -974,6 +1094,19 @@ pub const LOCATORS: &[Locator] = &[
          }
       },
    },
+   #[cfg(x86_desktop)]
+   Locator {
+      name:     "server dropdown",
+      families: DESKTOP,
+      run:      |ix| {
+         let item = menu::message_context_menu(ix)?.layout.size;
+         let items = menu::target_menus(ix, item)?
+            .guild?
+            .items
+            .ok_or("the server menu is made of message menu items")?;
+         menu::server_dropdown(ix, items.new).map(|found| format!("{found:x?}"))
+      },
+   },
    #[cfg(desktop_locators)]
    Locator {
       name:     "target context menus",
@@ -1001,6 +1134,12 @@ pub const LOCATORS: &[Locator] = &[
       name:     "menu submenu",
       families: DESKTOP,
       run:      |ix| menu::submenu(ix).map(|layout| format!("{layout:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "delete command",
+      families: DESKTOP,
+      run:      |ix| chat::delete_command(ix).map(|found| format!("{found:x?}")),
    },
    #[cfg(desktop_locators)]
    Locator {
@@ -1268,6 +1407,29 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "message folds",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == crate::index::Isa::Aarch64 {
+            return Ok("arm64 not supported yet".to_owned());
+         }
+         folds::folds(ix).map(|found| format!("{found:x?}"))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "message toolbar",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == crate::index::Isa::Aarch64 {
+            return Ok("arm64 not supported yet".to_owned());
+         }
+         let header = header::message_header(ix)?;
+         message_toolbar::message_toolbar(ix, header.child_node).map(|found| format!("{found:x?}"))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "mouse move",
       families: DESKTOP,
       run:      |ix| {
@@ -1276,6 +1438,35 @@ pub const LOCATORS: &[Locator] = &[
          } else {
             scroll::mouse_move(ix).map(|found| format!("{found:x?}"))
          }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "picture menu",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == crate::index::Isa::Aarch64 {
+            return Ok("arm64 not supported yet".to_owned());
+         }
+         let join = image_menu::image_menu(ix, &menu::message_context_menu(ix)?)?;
+         let size = hosted::slider::slider(ix)?
+            .ok_or("no Slider to put in it")?
+            .size;
+         let slider = image_menu::menu_slider(ix, size)?;
+         Ok(format!("join={join:#x}, {slider:x?}"))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "mouse input",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == crate::index::Isa::Aarch64 {
+            return Ok("arm64 not supported yet".to_owned());
+         }
+         let found = gpui::keystroke_dispatch(ix)?;
+         mouse_input::mouse_input(ix, found.dispatch, found.key_down.tag)
+            .map(|found| format!("{found:x?}"))
       },
    },
    #[cfg(desktop_locators)]
@@ -1598,6 +1789,47 @@ pub const LOCATORS: &[Locator] = &[
             let img = image::img_builders(ix, &layout.div)?;
             elements::element_styles(ix, &gpui, &layout, &svg, &img)
                .map(|found| format!("{found:x?}"))
+         })
+      },
+   },
+   #[cfg(x86_desktop)]
+   Locator {
+      name:     "picture arguments",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == crate::index::Isa::Aarch64 {
+            return Ok("arm64 not supported yet".to_owned());
+         }
+         paint::picture(ix, paint::paints(ix)?.image).map(|found| format!("{found:?}"))
+      },
+   },
+   #[cfg(x86_desktop)]
+   Locator {
+      name:     "user menu",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == crate::index::Isa::Aarch64 {
+            Ok("arm64 not supported yet".to_owned())
+         } else {
+            user_menu::user_menu(ix).map(|found| format!("{found:x?}"))
+         }
+      },
+   },
+   #[cfg(x86_desktop)]
+   Locator {
+      name:     "picture draw",
+      families: DESKTOP,
+      run:      |ix| {
+         if !matches!(ix.isa, crate::index::Isa::X86_64 { win64: true }) {
+            return Ok("drawn without Direct3D".to_owned());
+         }
+         picture_draw::picture_draw(ix, &mana_theme::scene_draw(ix)?).and_then(|found| {
+            Ok(format!(
+               "{}, pictures +{:#x}, sampler +{:#x}",
+               hookable(ix, found.draw)?,
+               found.pictures,
+               found.sampler
+            ))
          })
       },
    },
@@ -1952,6 +2184,29 @@ pub const LOCATORS: &[Locator] = &[
             found.copy,
             found.save
          ))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "media viewer opener",
+      families: DESKTOP,
+      run:      |ix| {
+         if !matches!(ix.isa, crate::index::Isa::X86_64 { .. }) {
+            return Ok("x86-64 only".to_owned());
+         }
+         let found = media_viewer::opener(ix, &media_viewer::avatar_viewer(ix)?)?;
+         Ok(format!("{found:x?}"))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "media viewer zoom",
+      families: DESKTOP,
+      run:      |ix| {
+         if !matches!(ix.isa, crate::index::Isa::X86_64 { .. }) {
+            return Ok("x86-64 only".to_owned());
+         }
+         hookable(ix, media_viewer::set_zoom(ix)?)
       },
    },
    #[cfg(desktop_locators)]

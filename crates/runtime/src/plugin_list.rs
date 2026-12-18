@@ -116,7 +116,8 @@ fn entry(plugin: &PluginInfo, saved: Option<&BTreeMap<String, Chosen>>) -> Entry
 
 /// `value` as setting `control` takes it, `None` for a secret, a control
 /// with no value, or a value of the wrong kind.
-fn accept(control: &Control, value: &Chosen) -> Option<Chosen> {
+#[must_use]
+pub fn accept(control: &Control, value: &Chosen) -> Option<Chosen> {
    match (control, value) {
       (Control::Switch(_), Chosen::Switch(on)) => Some(Chosen::Switch(*on)),
       (Control::Number(_), Chosen::Number(number)) if number.is_finite() => {
@@ -315,6 +316,7 @@ mod tests {
          description: None,
          control,
          multiline: false,
+         slider: None,
       }
    }
 

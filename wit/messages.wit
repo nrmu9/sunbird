@@ -2,12 +2,17 @@ package sunbird:plugin@0.1.0;
 
 /// Needs the `messages` grant.
 interface messages {
+   use ui.{ui-error};
+
    resource send-hook;
 
    /// Dropping it gives the picker back to Discord.
    resource pick-hook;
 
    hook-send: func(tag: u32) -> send-hook;
+   /// Asks `send-later-handler.on-send-later` after every `hook-send`, and holds the message until
+   /// it answers, 30 seconds at most. Desktop only.
+   hook-send-later: func(tag: u32) -> result<send-hook, ui-error>;
    /// Presses on custom emojis in the picker under the message box ask `on-emoji-pick`, and
    /// emojis that need Nitro unlock there. Desktop has no presses to ask about, and its picker
    /// inserts them like any other.
@@ -33,4 +38,13 @@ interface messages-handler {
    on-emoji-pick: func(tag: u32, emoji: snowflake, place: place) -> option<string>;
    /// True takes the pick, and Discord sends nothing.
    on-sticker-pick: func(tag: u32, sticker: snowflake, place: place) -> bool;
+}
+
+/// Apart from `messages-handler` so plugins built before it still load.
+interface send-later-handler {
+   use types.{place};
+
+   /// The text to send in place of `text`, or none to send it as it is. It may wait, like on a
+   /// request. A replacement gets the same link checks as any rewrite. Edits never ask.
+   on-send-later: async func(tag: u32, text: string, place: place) -> option<string>;
 }

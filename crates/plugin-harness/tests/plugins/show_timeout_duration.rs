@@ -8,8 +8,14 @@ use plugin_harness::{
    scenario,
 };
 
-fn header(app: &App, message: u64) -> Vec<String> {
-   app.decorations(Decoration::MessageHeader, message)
+/// What the timeout icon's tooltip says, or the header on phones.
+fn shown(app: &App, message: u64) -> Vec<String> {
+   let place = if app.host().desktop() {
+      Decoration::TimeoutTooltip
+   } else {
+      Decoration::MessageHeader
+   };
+   app.decorations(place, message)
       .iter()
       .map(|drawn| drawn.text())
       .collect()
@@ -25,7 +31,7 @@ scenario!(reads_a_timeout_from_the_cache, |app| {
    let message = Message::new(900).by(user.id()).in_server(server);
    app.gateway(Event::MessageCreate, &message);
 
-   assert_eq!(app.decorations(Decoration::MessageHeader, 900).len(), 1);
+   assert_eq!(shown(app, 900).len(), 1);
 });
 
 scenario!(leaves_a_member_who_is_not_timed_out_alone, |app| {
@@ -36,10 +42,10 @@ scenario!(leaves_a_member_who_is_not_timed_out_alone, |app| {
    let message = Message::new(900).by(user.id()).in_server(server);
    app.gateway(Event::MessageCreate, &message);
 
-   assert_eq!(app.decorations(Decoration::MessageHeader, 900), []);
+   assert_eq!(shown(app, 900), [""; 0]);
 });
 
-scenario!(draws_the_time_left_in_its_two_largest_units, |app| {
+scenario!(draws_the_time_left, |app| {
    let server = app.server();
    let (hours, day) = (app.user(), app.user());
    server
@@ -58,8 +64,8 @@ scenario!(draws_the_time_left_in_its_two_largest_units, |app| {
       &Message::new(901).by(day.id()).in_server(server),
    );
 
-   assert_eq!(header(app, 900), ["3h 20m"]);
-   assert_eq!(header(app, 901), ["1d"]);
+   assert!(shown(app, 900)[0].contains("3h 20m "));
+   assert!(shown(app, 901)[0].contains("1d 5m "));
 });
 
 scenario!(leaves_a_timeout_that_has_ended, |app| {
@@ -72,7 +78,7 @@ scenario!(leaves_a_timeout_that_has_ended, |app| {
    let message = Message::new(900).by(user.id()).in_server(server);
    app.gateway(Event::MessageCreate, &message);
 
-   assert_eq!(header(app, 900), [""; 0]);
+   assert_eq!(shown(app, 900), [""; 0]);
 });
 
 scenario!(leaves_a_timed_out_member_alone_elsewhere, |app| {
@@ -93,9 +99,9 @@ scenario!(leaves_a_timed_out_member_alone_elsewhere, |app| {
       &Message::new(902).by(user.id()).in_server(strict),
    );
 
-   assert_eq!(header(app, 902).len(), 1);
-   assert_eq!(header(app, 900), [""; 0]);
-   assert_eq!(header(app, 901), [""; 0]);
+   assert_eq!(shown(app, 902).len(), 1);
+   assert_eq!(shown(app, 900), [""; 0]);
+   assert_eq!(shown(app, 901), [""; 0]);
 });
 
 scenario!(reads_the_author_of_an_edited_message, |app| {
@@ -108,5 +114,29 @@ scenario!(reads_the_author_of_an_edited_message, |app| {
    let message = Message::new(900).by(user.id()).in_server(server);
    app.gateway(Event::MessageUpdate, &message);
 
-   assert_eq!(header(app, 900), ["3h 20m"]);
+   assert!(shown(app, 900)[0].contains("3h 20m "));
+});
+
+scenario!(words_the_icons_tooltip, |app| {
+   if !app.host().desktop() {
+      return;
+   }
+   let server = app.server();
+   let user = app.user();
+   server
+      .member(user)
+      .time_out_until("2099-01-01T00:00:00.000000+00:00");
+   app.gateway(
+      Event::MessageCreate,
+      &Message::new(900).by(user.id()).in_server(server),
+   );
+   assert_eq!(app.decorations(Decoration::MessageHeader, 900), []);
+   let [text] = &shown(app, 900)[..] else {
+      panic!("one tooltip");
+   };
+   assert!(text.ends_with("remaining in timeout."), "{text}");
+
+   app.setting("displayStyle").pick("inline");
+   assert_eq!(shown(app, 900), [""; 0]);
+   assert_eq!(app.decorations(Decoration::MessageHeader, 900).len(), 1);
 });

@@ -6,6 +6,7 @@
 //! names pointed at it.
 
 use std::{
+   env,
    fs,
    io::{
       self,
@@ -48,6 +49,7 @@ use crate::{
    discord::{
       Cast,
       Discord,
+      Reads,
       username,
    },
    recorder::ACCOUNT,
@@ -60,11 +62,29 @@ const ACCEPT: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 /// The most a zstd block holds.
 const BLOCK: usize = 128 << 10;
 
+/// What every picture is: 32 by 20 pixels of red, green and blue stripes. A
+/// folder in `SUNBIRD_HARNESS_PICTURES` with a `picture.png` or `picture.gif`
+/// replaces it.
+const PICTURE: &str = "iVBORw0KGgoAAAANSUhEUgAAACAAAAAUCAIAAABj86gYAAAAKUlEQVR42mN4ZmSDH2mcIISMPuBBDKMWjFowasGoBaMWjFowagExFgAAryYn/tD6VGwAAAAASUVORK5CYII=";
 const NOT_FOUND: &[u8] = br#"{"message":"404: Not Found","code":0}"#;
 
 #[derive(Deserialize)]
 struct Sent {
    op: u8,
+}
+
+/// The `d` of a request for members (op 8), as far as it is read. A client
+/// may ask for several servers at once.
+#[derive(Deserialize)]
+struct Wanted {
+   d: Members,
+}
+
+#[derive(Deserialize)]
+struct Members {
+   guild_id: Vec<String>,
+   #[serde(default)]
+   user_ids: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -232,11 +252,13 @@ impl Served {
          return None;
       }
 
-      let (id, name, event) = self
-         .discord
-         .lock()
-         .unwrap_or_else(PoisonError::into_inner)
-         .told(change, &self.cast, content)?;
+      let mut discord = self.discord.lock().unwrap_or_else(PoisonError::into_inner);
+      if change == "outsider" {
+         let id = discord.know(content)?;
+         return Some((serde_json::to_vec(&Told { id }).ok()?, None));
+      }
+      let (id, name, event) = discord.told(change, &self.cast, content)?;
+      drop(discord);
       Some((serde_json::to_vec(&Told { id }).ok()?, Some((name, event))))
    }
 }
@@ -281,13 +303,50 @@ fn gateway(mut stream: TcpStream, world: &Served) -> io::Result<()> {
                .unwrap_or_else(PoisonError::into_inner)
                .ready()
                .and_then(|ready| RawValue::from_string(ready).ok());
-            let _writing = writing();
+            let held = writing();
             send(&mut stream, false, &Frame {
                op: 0,
                t:  Some("READY"),
                s:  Some(1),
                d:  ready,
             })?;
+            drop(held);
+            let voices = discord
+               .lock()
+               .unwrap_or_else(PoisonError::into_inner)
+               .voice_states();
+            for voice in voices {
+               world.push("VOICE_STATE_UPDATE", voice)?;
+            }
+         },
+         // The client subscribes to the members of the server it shows.
+         14 | 37 => {
+            let list = discord
+               .lock()
+               .unwrap_or_else(PoisonError::into_inner)
+               .member_list(world.server);
+            if let Some(list) = list {
+               world.push("GUILD_MEMBER_LIST_UPDATE", list)?;
+            }
+         },
+         8 => {
+            let Ok(Wanted { d: wanted }) = serde_json::from_slice(&payload) else {
+               continue;
+            };
+            let users = wanted
+               .user_ids
+               .iter()
+               .filter_map(|id| id.parse().ok())
+               .collect::<Vec<u64>>();
+            for server in wanted.guild_id.iter().filter_map(|id| id.parse().ok()) {
+               let chunk = discord
+                  .lock()
+                  .unwrap_or_else(PoisonError::into_inner)
+                  .members_chunk(server, &users);
+               if let Some(chunk) = chunk {
+                  world.push("GUILD_MEMBERS_CHUNK", chunk)?;
+               }
+            }
          },
          _ => {},
       }
@@ -342,13 +401,7 @@ fn answer(mut stream: TcpStream, world: &Served) -> io::Result<()> {
       if let Some((name, event)) = event {
          world.push(name, event)?;
       }
-      write!(
-         stream,
-         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: \
-          close\r\n\r\n",
-         body.len()
-      )?;
-      return stream.write_all(&body);
+      return reply(&mut stream, 200, "application/json", &body);
    }
 
    let route = path
@@ -357,6 +410,13 @@ fn answer(mut stream: TcpStream, world: &Served) -> io::Result<()> {
       .split('/')
       .collect::<Vec<&str>>();
    let mut discord = discord.lock().unwrap_or_else(PoisonError::into_inner);
+   let outsider = match (method, route.as_slice()) {
+      (Some("GET"), ["users", user]) => Some((user, Reads::User)),
+      (Some("GET"), ["users", user, "profile"]) => Some((user, Reads::Profile)),
+      _ => None,
+   };
+   let outsider =
+      outsider.and_then(|(user, reads)| discord.outsider_reply(user.parse().ok()?, reads));
    let body = match (method, route.as_slice()) {
       (Some("GET"), ["users", "@me", "settings-proto", "1"]) => Some(discord.settings_reply()),
       (Some("PATCH"), ["users", "@me", "settings-proto", "1"]) => {
@@ -371,20 +431,62 @@ fn answer(mut stream: TcpStream, world: &Served) -> io::Result<()> {
             .ok()
             .map(|channel| discord.messages_reply(channel))
       },
+      (Some("GET"), ["channels", _, "messages", id, "reactions", emoji]) => {
+         id.parse()
+            .ok()
+            .and_then(|id| discord.reactors_reply(id, emoji))
+      },
+      (Some("GET"), ["channels", _, "polls", id, "answers", answer]) => {
+         id.parse()
+            .ok()
+            .zip(answer.parse().ok())
+            .and_then(|(id, answer)| discord.voters_reply(id, answer))
+      },
       _ => None,
    };
    drop(discord);
-   let (status, body) = body.map_or_else(
-      || ("404 Not Found", NOT_FOUND.to_vec()),
-      |body| ("200 OK", body),
-   );
+   let picture = picture(path);
+   let kind = picture.as_ref().map_or("application/json", |picture| {
+      if picture.starts_with(b"GIF8") {
+         "image/gif"
+      } else {
+         "image/png"
+      }
+   });
+   let (status, body) = outsider
+      .or_else(|| Some((200, body.or(picture)?)))
+      .unwrap_or_else(|| (404, NOT_FOUND.to_vec()));
+   reply(&mut stream, status, kind, &body)
+}
+
+/// The picture at `path`: the fake's own, or that of the folder in
+/// `SUNBIRD_HARNESS_PICTURES`.
+fn picture(path: &str) -> Option<Vec<u8>> {
+   ["/attachments/", "/icons/", "/banners/", "/embed/avatars/"]
+      .iter()
+      .any(|kind| path.starts_with(kind))
+      .then(|| {
+         let name = if path.ends_with("/picture.gif") {
+            "picture.gif"
+         } else {
+            "picture.png"
+         };
+         env::var_os("SUNBIRD_HARNESS_PICTURES")
+            .and_then(|folder| fs::read(Path::new(&folder).join(name)).ok())
+            .or_else(|| STANDARD.decode(PICTURE).ok())
+      })
+      .flatten()
+}
+
+/// Answers with `status` alone, as clients read no reason after it.
+fn reply(stream: &mut TcpStream, status: u16, kind: &str, body: &[u8]) -> io::Result<()> {
    write!(
       stream,
-      "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: \
+      "HTTP/1.1 {status} \r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: \
        close\r\n\r\n",
       body.len()
    )?;
-   stream.write_all(&body)
+   stream.write_all(body)
 }
 
 #[derive(Serialize)]
@@ -442,9 +544,13 @@ pub fn sign_in(data: &Path) -> io::Result<()> {
    fs::write(data.join("device_prefs.json"), serde_json::to_vec(&prefs)?)
 }
 
-/// Serves a Discord with one server, a channel and a message in it on
-/// `address` (`host:port`) to every client that connects, each on its own
-/// thread, and never returns without an error.
+/// Serves a Discord on `address` (`host:port`) to every client that
+/// connects, each on its own thread, and never returns without an error.
+///
+/// It has one server with a channel, whose messages hold mentions, reactions
+/// and a poll, and a voice channel with its members in it, who have a colored
+/// role, one under a role without a color, and none. A DM and a group DM are
+/// with its members.
 ///
 /// # Errors
 ///
@@ -454,10 +560,50 @@ pub fn serve(address: &str) -> io::Result<()> {
    let server = discord.add_server();
    let channel = discord.add_channel(Some(server));
    let friend = discord.add_user();
-   discord.join(server, friend);
+   discord.show_as(friend, "Display Name");
+   discord.nick(server, friend, "Server Nick");
+   discord.befriend(friend);
+   discord.name_friend(friend, "Friend Nick");
    let stranger = discord.add_user();
    discord.join(server, stranger);
+   discord.dress(server);
+   let unseen = discord.add_user();
+   discord.show_as(unseen, "Unseen Friend");
+   discord.join_unseen(server, unseen);
+   discord.befriend(unseen);
+   let elsewhere = discord.add_user();
+   discord.befriend(elsewhere);
+   let ignored = discord.add_user();
+   discord.join(server, ignored);
+   discord.ignore(ignored);
+   let moderator = discord.add_role(server, "Moderator", 0x00ED_4245, "1099511627782");
+   let quiet = discord.add_role(server, "Quiet", 0x0057_F287, "0");
+   discord.grant(server, friend, moderator);
+   discord.grant(server, friend, quiet);
+   discord.overwrite(channel, quiet, "1024", "2048");
+   discord.time_out(server, stranger, "2099-01-01T00:00:00.000000+00:00");
+   let dm = discord.add_dm_with(friend);
+   discord.say(dm, friend, "hello from a DM");
+   let group = discord.add_group_dm(&[friend, stranger]);
+   discord.say(group, stranger, "hello from a group DM");
+   // Its top role has no color, so its color is the green role's under it.
+   let plain = discord.add_role(server, "Plain", 0, "0");
+   discord.grant(server, friend, plain);
+   let artist = discord.add_user();
+   let pink = discord.add_role(server, "Artist", 0x00E9_1E63, "0");
+   discord.grant(server, artist, pink);
+   let everyone = [friend, stranger, artist];
+   discord.add_voice(server, &everyone);
+   let reacted = discord.say(
+      channel,
+      artist,
+      &format!("<@{friend}> <@{stranger}> <@{artist}>"),
+   );
+   discord.react(reacted, "\u{1F44D}", &everyone);
+   let asked = discord.say(channel, artist, "");
+   discord.ask(asked, "Which one?", &[("This", &everyone), ("That", &[])]);
    discord.say(channel, friend, "hello from the harness");
+   discord.answer(channel, stranger, "hello back");
 
    let listener = TcpListener::bind(address)?;
    let world = Arc::new(Served {

@@ -353,7 +353,7 @@ fn pieces_for(channel_id: u64) -> Option<Pieces> {
    {
       match item.side {
          Side::Leading => &mut pieces.leading,
-         Side::Start => &mut pieces.start,
+         Side::Start | Side::Dms | Side::OutsideDms => &mut pieces.start,
          Side::End => &mut pieces.end,
       }
       .push(item.piece());

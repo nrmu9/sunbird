@@ -2,6 +2,7 @@
 //! settings while it is on.
 
 use std::{
+   collections::BTreeMap,
    ffi::c_void,
    ptr,
    sync::{
@@ -15,6 +16,11 @@ use std::{
 use phoenix_runtime::{
    Chosen,
    Control,
+   PageEvent,
+   PageKind,
+   PageNode,
+   SettingSlider,
+   SliderMark,
 };
 
 use super::{
@@ -43,6 +49,8 @@ static OPEN_SELECT: Mutex<OpenSelect> = Mutex::new(OpenSelect {
    opened: 0,
    select: None,
 });
+/// The tree each slider on a plugin's page is drawn as, by plugin and key.
+static SLIDERS: Mutex<BTreeMap<(String, String), u64>> = Mutex::new(BTreeMap::new());
 
 struct OpenSelect {
    /// Counts plugin pages opened, so a toggle queued on a closed page does
@@ -59,6 +67,15 @@ pub(super) fn open(name: &str, window: *mut c_void, app: *mut c_void) {
       return;
    }
    crate::modal::refill_page_fields(&format!("sunbird-set-{name}-"));
+   // As with the fields, a slider shows what is saved on a page that opens.
+   for (_, tree) in SLIDERS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .iter()
+      .filter(|((plugin, _), _)| plugin == name)
+   {
+      crate::modal::recycle_sliders(*tree);
+   }
    stop_recording();
    {
       let mut open = OPEN_SELECT.lock().unwrap_or_else(PoisonError::into_inner);
@@ -306,6 +323,12 @@ fn setting_section(plugin: &str, setting: &phoenix_runtime::Setting) -> ModalSec
             }),
          }
       },
+      Control::Number(value)
+         if let Some(slider) = &setting.slider
+            && super::hosted::has_slider() =>
+      {
+         slider_section(plugin, key, setting, slider, *value)
+      },
       Control::Number(value) => {
          ModalSection::Field {
             id:          format!("sunbird-set-{plugin}-{key}"),
@@ -338,6 +361,54 @@ fn setting_section(plugin: &str, setting: &phoenix_runtime::Setting) -> ModalSec
             editor:      None,
          }
       },
+   }
+}
+
+/// A number on a track: its name, its description, then Discord's slider.
+#[expect(clippy::cast_possible_truncation, reason = "the slider takes f32")]
+fn slider_section(
+   plugin: String,
+   key: String,
+   setting: &phoenix_runtime::Setting,
+   slider: &SettingSlider,
+   value: f64,
+) -> ModalSection {
+   let page = *SLIDERS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .entry((plugin.clone(), key.clone()))
+      .or_insert_with(super::themes::next_tree);
+   ModalSection::Tree {
+      page,
+      header: None,
+      caption: Some((setting.title.clone(), setting.description.clone())),
+      root: PageNode {
+         key:      0,
+         kind:     PageKind::Slider {
+            min:   slider.min,
+            max:   slider.max,
+            step:  slider.step,
+            value: value as f32,
+            marks: slider
+               .marks
+               .iter()
+               .map(|&value| {
+                  SliderMark {
+                     value,
+                     label: Some(value.to_string()),
+                  }
+               })
+               .collect(),
+         },
+         children: Vec::new(),
+      },
+      on_event: Arc::new(move |event| {
+         if let PageEvent::Typed(_, text) = event
+            && let Ok(number) = text.parse::<f64>()
+         {
+            phoenix_runtime::set_setting(&plugin, &key, Chosen::Number(number));
+         }
+      }),
    }
 }
 
@@ -564,6 +635,7 @@ mod tests {
          description: Some("Account\nNot logged in".into()),
          control:     phoenix_runtime::Control::Button,
          multiline:   false,
+         slider:      None,
       };
       assert_eq!(
          button_labels(&setting),
@@ -587,6 +659,7 @@ mod tests {
             description: None,
             control:     phoenix_runtime::Control::Secret(value.into()),
             multiline:   false,
+            slider:      None,
          };
          assert!(matches!(setting_section("test", &setting),
             super::ModalSection::Secret { set, editor: None, .. } if set != value.is_empty()));

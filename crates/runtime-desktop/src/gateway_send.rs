@@ -16,6 +16,10 @@ use std::{
       Mutex,
       OnceLock,
       PoisonError,
+      atomic::{
+         AtomicUsize,
+         Ordering,
+      },
    },
    task::Waker,
    time::{
@@ -37,7 +41,10 @@ use phoenix_sigs::{
       WS_MESSAGE_TEXT_TAG,
    },
 };
-use serde::Serialize;
+use serde::{
+   Deserialize,
+   Serialize,
+};
 use serde_json::value::RawValue;
 
 use crate::{
@@ -99,6 +106,22 @@ struct Stream {
    /// to the real socket instead of starving it.
    injected_last: bool,
 }
+
+/// Requests for the account on screen, which go out in place of its client's
+/// next heartbeat, and until when.
+static ASKED: Mutex<VecDeque<(Instant, String)>> = Mutex::new(VecDeque::new());
+/// How long a request waits for that frame.
+const ASK_WAIT: Duration = Duration::from_secs(5);
+/// The socket that last sent more than a heartbeat, so the one of the account
+/// on screen: the others only keep their connection.
+static ACTIVE_SINK: AtomicUsize = AtomicUsize::new(0);
+
+/// The opcodes every gateway sends by itself: heartbeats, identify, resume.
+const IDLE_OPS: [u8; 4] = [1, 2, 6, 40];
+const HEARTBEATS: [u8; 2] = [1, 40];
+const HEARTBEAT: u8 = 1;
+const HEARTBEAT_ACK: u8 = 11;
+const REQUEST_GUILD_MEMBERS: u8 = 8;
 
 static FRAMES: Mutex<VecDeque<Frame>> = Mutex::new(VecDeque::new());
 static STREAMS: Mutex<Vec<Stream>> = Mutex::new(Vec::new());
@@ -228,6 +251,76 @@ pub fn inject_raw(event: &str, data: &str, expires: Instant) {
    if let Ok(frame) = encode_dispatch(event, &raw) {
       queue_frame(frame, expires);
    }
+}
+
+#[derive(Serialize)]
+struct Request<D> {
+   op: u8,
+   d:  D,
+}
+
+#[derive(Serialize)]
+struct Members<'a> {
+   guild_id:  [String; 1],
+   user_ids:  &'a [String],
+   presences: bool,
+}
+
+#[derive(Deserialize)]
+struct Sent {
+   op: u8,
+}
+
+/// Asks the gateway which of `users` are in `server`, as Discord's client asks
+/// for people it has yet to load. A gateway may ask for a heartbeat at any
+/// time, and the one asked for here is one more than the client owes, which
+/// the request takes the place of.
+pub fn request_members(server: u64, users: &[u64]) -> bool {
+   if POLL_NEXT[0].get().is_none() {
+      return false;
+   }
+   let users = users.iter().map(u64::to_string).collect::<Vec<_>>();
+   let (Ok(request), Ok(heartbeat)) = (
+      serde_json::to_string(&Request {
+         op: REQUEST_GUILD_MEMBERS,
+         d:  Members {
+            guild_id:  [server.to_string()],
+            user_ids:  &users,
+            presences: true,
+         },
+      }),
+      serde_json::to_string(&Request {
+         op: HEARTBEAT,
+         d:  (),
+      }),
+   ) else {
+      return false;
+   };
+   let expires = Instant::now() + ASK_WAIT;
+   ASKED
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .push_back((expires, request));
+   queue_frame(heartbeat, expires);
+   true
+}
+
+/// The request to send in place of the heartbeat `sink` was handed, when it is
+/// the socket of the account on screen and one waits. A socket takes one
+/// frame a turn, so it can't go out next to the client's own.
+fn asked_instead(sink: usize) -> Option<String> {
+   let active = ACTIVE_SINK.load(Ordering::Acquire);
+   if active != 0 && active != sink {
+      return None;
+   }
+   let now = Instant::now();
+   let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+   while let Some((expires, request)) = asked.pop_front() {
+      if now < expires {
+         return Some(request);
+      }
+   }
+   None
 }
 
 fn encode_dispatch(event: &str, data: &impl Serialize) -> serde_json::Result<String> {
@@ -413,6 +506,28 @@ unsafe extern "C" fn start_send_detour(
             return;
          };
          if !text.trim_start().starts_with('{') {
+            return;
+         }
+         let op = serde_json::from_str::<Sent>(text).map(|sent| sent.op);
+         let asked = match op {
+            Ok(op) if HEARTBEATS.contains(&op) => asked_instead(this.addr()),
+            Ok(op) if !IDLE_OPS.contains(&op) => {
+               ACTIVE_SINK.store(this.addr(), Ordering::Release);
+               None
+            },
+            _ => None,
+         };
+         if let Some(request) = asked {
+            // SAFETY: msg.payload is an owned host String.
+            unsafe { replace_host_string(&mut msg.payload, request.as_bytes(), installed) };
+            // The client waits for an answer to the heartbeat it thinks it
+            // sent, without which it reconnects.
+            if let Ok(answer) = serde_json::to_string(&Request {
+               op: HEARTBEAT_ACK,
+               d:  (),
+            }) {
+               queue_frame(answer, Instant::now() + ASK_WAIT);
+            }
             return;
          }
          match observe_send(text) {

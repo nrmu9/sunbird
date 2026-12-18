@@ -40,6 +40,13 @@ use crate::{
       redraw,
    },
    cache::BoundedCache,
+   gpui::{
+      NodeStyleFn,
+      OVERFLOW_HIDDEN,
+      SharedString,
+      Style,
+      gpui_px,
+   },
    members::{
       HEADERS,
       MIN_SNOWFLAKE,
@@ -106,6 +113,8 @@ struct TextFns {
    push:  PushTextFn,
    /// Absent where [`header::name_style`] missed, so text keeps GPUI's font.
    style: Option<NameStyle>,
+   /// Absent where [`header::node_style`] missed, so long text keeps its width.
+   node:  Option<NodeStyleFn>,
 }
 
 /// The name's typography, set on text so it lines up with the name.
@@ -161,7 +170,7 @@ impl Scale {
 /// The `SmolStr` Discord keeps node text in, built so it owns nothing: up to
 /// 23 bytes inline after the length byte, longer text as a `&'static str`.
 #[repr(C, align(8))]
-struct SmolStr([u8; 24]);
+pub struct SmolStr([u8; 24]);
 
 impl SmolStr {
    const INLINE: usize = 23;
@@ -180,6 +189,14 @@ impl SmolStr {
          let cut = text.floor_char_boundary(Self::INLINE - '…'.len_utf8());
          return Self::inline(&format!("{}…", &text[..cut]));
       };
+      Self::borrowed(text)
+   }
+
+   /// `text`, borrowed for good.
+   pub(crate) fn borrowed(text: &'static str) -> Self {
+      if text.len() <= Self::INLINE {
+         return Self::inline(text);
+      }
       let mut raw = [0; 24];
       raw[0] = Self::STATIC;
       raw[8..16].copy_from_slice(&text.as_ptr().addr().to_ne_bytes());
@@ -343,6 +360,95 @@ pub fn install(image: &Image<'static>, found: Result<Located, String>) {
    install_name_tint(image, &tinted);
 }
 
+/// [`header::TimeoutIcon::build`], with the rest of its registers.
+type TimeoutIconFn = unsafe extern "C" fn(u64, usize, usize, usize) -> usize;
+/// `translate(out, key, key_len, hash, default) -> out`.
+type TranslateFn = unsafe extern "C" fn(
+   *mut SharedString,
+   *const u8,
+   usize,
+   u64,
+   *const c_void,
+) -> *mut SharedString;
+
+/// The timeout icon's own builder, and the translate its tooltip calls.
+static TIMEOUT_ICON: OnceLock<(TimeoutIconFn, TranslateFn)> = OnceLock::new();
+
+std::thread_local! {
+   /// The message whose timeout icon this thread is building.
+   static TIMED_OUT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether the timeout icon's tooltip can be changed on this build.
+pub fn has_timeout_icon() -> bool {
+   TIMEOUT_ICON.get().is_some()
+}
+
+/// Hooks the icon on timed out authors, whose tooltip plugins can word.
+#[cfg(x86_desktop)]
+pub fn install_timeout_icon(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   let icon = match crate::located::TIMEOUT_ICON.get(ix) {
+      Ok(icon) => icon,
+      Err(err) => {
+         log::warn!("desktop headers: {err}, the timeout icon keeps its tooltip");
+         return;
+      },
+   };
+   // SAFETY: runs from `prepare` before Discord threads execute; each detour
+   // has its target's ABI and forwards every argument.
+   unsafe {
+      let Some(translate) = crate::hook_call::<TranslateFn>(
+         image,
+         icon.text,
+         timeout_text_detour as *const () as usize,
+         "desktop headers: timeout tooltip hook failed",
+      ) else {
+         return;
+      };
+      let Some(build) = crate::hook::<TimeoutIconFn>(
+         image,
+         icon.build,
+         timeout_icon_detour as *const () as usize,
+         "desktop headers: timeout icon hook failed",
+      ) else {
+         return;
+      };
+      let _ = TIMEOUT_ICON.set((build, translate));
+   }
+}
+
+unsafe extern "C" fn timeout_icon_detour(message: u64, a1: usize, a2: usize, a3: usize) -> usize {
+   let Some((build, _)) = TIMEOUT_ICON.get() else {
+      return 0;
+   };
+   let held = TIMED_OUT.replace(message);
+   // SAFETY: forwards the builder's own arguments.
+   let icon = unsafe { build(message, a1, a2, a3) };
+   TIMED_OUT.set(held);
+   icon
+}
+
+/// Answers the tooltip's text with a plugin's, when one has it.
+unsafe extern "C" fn timeout_text_detour(
+   out: *mut SharedString,
+   key: *const u8,
+   key_len: usize,
+   hash: u64,
+   default: *const c_void,
+) -> *mut SharedString {
+   let Some((_, translate)) = TIMEOUT_ICON.get() else {
+      return out;
+   };
+   let text = std::panic::catch_unwind(|| accessories::timeout_text(TIMED_OUT.get()));
+   if let Ok(Some(text)) = text {
+      // SAFETY: `out` is the caller's slot for the text, which drops it.
+      unsafe { out.write(SharedString::from_str(&text)) };
+      return out;
+   }
+   // SAFETY: forwards translate's own arguments.
+   unsafe { translate(out, key, key_len, hash, default) }
+}
+
 /// The symbols, the call adding the name in each header builder, what the
 /// detours read the message id from, and the name producers taking a color.
 type Located = (Symbols, Vec<usize>, Frame, Vec<usize>);
@@ -400,10 +506,17 @@ fn text_fns(ix: &crate::located::LazyIndex<'_>) -> Option<TextFns> {
       .ok();
    #[cfg(not(x86_desktop))]
    let style = None::<header::NameStyle>;
+   #[cfg(x86_desktop)]
+   let node = crate::located::NODE_STYLE
+      .get(ix)
+      .inspect_err(|err| log::warn!("desktop headers: {err}, long text keeps its width"))
+      .ok();
+   #[cfg(not(x86_desktop))]
+   let node = None::<usize>;
    // SAFETY: decoded from Discord's own calls with these signatures: nothing;
    // a handle and a packed color; a handle and the text's address; a handle
    // and a style index; a float, or nothing and a setting's address; a handle
-   // and a float.
+   // and a float; a handle's address.
    unsafe {
       Some(TextFns {
          new:   std::mem::transmute::<usize, NodeNewFn>(text.new),
@@ -435,6 +548,7 @@ fn text_fns(ix: &crate::located::LazyIndex<'_>) -> Option<TextFns> {
                height:      style.height,
             }
          }),
+         node:  node.map(|node| std::mem::transmute::<usize, NodeStyleFn>(node)),
       })
    }
 }
@@ -624,13 +738,15 @@ fn append_icons(
 }
 
 /// Adds `text` to `node` as a node of its own, in the name's typography and
-/// `color` or the header's.
+/// `color` or the header's. With `yields`, it is cut where the row runs out
+/// of space before the name gets any shorter.
 fn append_text(
    node: *mut c_void,
    child_node: ChildNodeFn,
    fns: &TextFns,
    text: &str,
    color: Option<u32>,
+   yields: bool,
 ) -> *mut c_void {
    let text = SmolStr::new(text);
    // SAFETY: runs on the render thread inside the header builder, where
@@ -650,6 +766,18 @@ fn append_text(
          && let Some(argb) = color
       {
          piece = (fns.color)(piece, accessories::argb_to_rgba(argb));
+      }
+      if yields
+         && !piece.is_null()
+         && let Some(style) = fns.node.and_then(|node| Style::of_node(node, piece))
+      {
+         // GPUI's `WhiteSpace::Nowrap`.
+         const NOWRAP: u8 = 1;
+         style.length(style.at.min_size[0], gpui_px(0.0));
+         // The name shrinks by 1, and losing any of a pixel cuts it short.
+         style.float(style.at.flex_shrink, 1e9);
+         style.set(style.at.white_space, NOWRAP);
+         style.set(style.at.overflow_x, OVERFLOW_HIDDEN);
       }
       if !piece.is_null() {
          piece = (fns.push)(piece, &raw const text);
@@ -675,6 +803,7 @@ unsafe extern "C" fn name_detour<const SITE: usize>(
    };
    // SAFETY: forwards `child_node`'s own arguments.
    let node = unsafe { (symbols.nodes.child_node)(node, child) };
+   crate::edits::named();
    if !active() || node.is_null() || frame.is_null() {
       return node;
    }
@@ -743,7 +872,7 @@ fn append_drawn(
          && (first || after_text)
          && (!item.icons.is_empty() || item.text.is_empty())
       {
-         node = append_text(node, nodes.child_node, fns, " ", None);
+         node = append_text(node, nodes.child_node, fns, " ", None, false);
          if node.is_null() {
             return node;
          }
@@ -758,7 +887,7 @@ fn append_drawn(
             };
             after_text = true;
             after_icons = false;
-            append_text(node, nodes.child_node, fns, &text, item.color)
+            append_text(node, nodes.child_node, fns, &text, item.color, !pad_icons)
          },
          _ => {
             after_text = false;
@@ -785,7 +914,7 @@ fn append_drawn(
       && (after_icons || after_text)
       && let Some(fns) = &nodes.text
    {
-      node = append_text(node, nodes.child_node, fns, " ", None);
+      node = append_text(node, nodes.child_node, fns, " ", None, false);
    }
    node
 }
@@ -1053,7 +1182,7 @@ pub mod arm64 {
       // guild tag.
       match &symbols.nodes.text {
          Some(fns) if drew && !node.is_null() => {
-            append_text(node, symbols.nodes.child_node, fns, " ", None)
+            append_text(node, symbols.nodes.child_node, fns, " ", None, false)
          },
          _ => node,
       }

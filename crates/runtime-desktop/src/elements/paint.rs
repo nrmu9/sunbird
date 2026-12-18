@@ -50,9 +50,9 @@ use crate::{
 
 /// The four hooks, in the order of `Paints::subject`.
 const GLYPH: usize = 0;
-const IMAGE: usize = 1;
+pub const IMAGE: usize = 1;
 const SVG: usize = 2;
-const QUAD: usize = 3;
+pub const QUAD: usize = 3;
 const ENDINGS: [Target; 4] = [Target::Text, Target::Image, Target::Icon, Target::Box];
 
 pub static HOOKS: [Hook; 4] = [
@@ -87,6 +87,17 @@ struct Memo {
 /// # Safety
 /// `call` is Discord's, of the paint function `KIND`.
 unsafe fn painted<const KIND: usize>(mut call: Call) -> usize {
+   #[cfg(x86_desktop)]
+   {
+      let mut done = false;
+      // SAFETY: the caller's call, of `KIND`.
+      guard("painting a lens", || {
+         done = unsafe { super::lens::paint(KIND, &call) }
+      });
+      if done {
+         return 0;
+      }
+   }
    // SAFETY: `Window`'s paint function's own arguments, decoded by `paints`.
    guard("painting", || unsafe { repaint(KIND, &mut call.x) });
    // SAFETY: the caller's call, its subject at most swapped for a copy.
@@ -99,6 +110,15 @@ unsafe fn painted<const KIND: usize>(mut call: Call) -> usize {
 /// `x` are the arguments of the hooked paint function `kind`.
 unsafe fn repaint(kind: usize, x: &mut [usize; 8]) {
    let window = x[0];
+   #[cfg(x86_desktop)]
+   if kind == IMAGE
+      && super::gray::wanted()
+      // SAFETY: the window being painted.
+      && let Some(stack) = FOUND.get().and_then(|found| unsafe { found.stack(window) })
+   {
+      // SAFETY: the caller's arguments of `paint_image`.
+      unsafe { super::gray::paint(stack, x) };
+   }
    let wanted = |sheet: &Sheet| sheet.index.any_ending_in(ENDINGS[kind]);
    let (Some(sheet), Some(found)) = (sheet(wanted), FOUND.get()) else {
       return;

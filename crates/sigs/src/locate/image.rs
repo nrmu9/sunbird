@@ -64,7 +64,15 @@ pub struct ImgBuilders {
    /// cx)`, which it reads before it writes the register.
    #[serde(default)]
    pub takes_cx:  bool,
+   /// Where `Img` keeps its `ObjectFit` byte, on builds whose `img` writes
+   /// it as this one expects.
+   #[serde(default)]
+   pub fit:       Option<usize>,
 }
+
+/// `ObjectFit::Contain`, which `img` starts with, and `Cover`.
+const CONTAIN: u64 = 1;
+pub const COVER: u8 = 2;
 
 /// Finds `img(&str)` and `Img::into_any_element`. Every element builder
 /// copies in a `gpui::Interactivity` the size `div` gives.
@@ -173,7 +181,46 @@ pub fn img_builders(ix: &Index<'_>, div: &DivLayout) -> Found<ImgBuilders> {
       size,
       style_box: div.base_style,
       takes_cx: takes_cx(ix, new)?,
+      fit: fit(ix, new, div.interactivity_size, size),
    })
+}
+
+/// Where `img` writes the picture's fit, after the `Interactivity` it copies
+/// to the start of the `Img`: `Contain` and the `false` of its `grayscale` as
+/// one word.
+fn fit(ix: &Index<'_>, new: usize, interactivity: usize, size: usize) -> Option<usize> {
+   let isa = ix.isa;
+   let (to, len) = (isa.arg(0)?, isa.arg(2)?);
+   let (mut start, mut found) = (None, Vec::new());
+   flow::walk(isa, &ix.func(new).ok()?.flat_steps(), |_, step, regs| {
+      match step.op {
+         Op::Call(_) if matches!(regs[usize::from(len)], Val::Imm(bytes) if usize::try_from(bytes) == Ok(interactivity)) =>
+         {
+            start = match regs[usize::from(to)] {
+               Val::Stack(at) => Some(at),
+               _ => None,
+            };
+         },
+         Op::Store {
+            value: Value::Imm(CONTAIN),
+            base,
+            offset,
+            size: 2,
+         } => {
+            if let (Some(start), Val::Stack(at)) = (start, regs[usize::from(base)])
+               && let Ok(at) = usize::try_from(at + offset - start)
+               && (interactivity..size).contains(&at)
+            {
+               found.push(at);
+            }
+         },
+         _ => {},
+      }
+   });
+   match found[..] {
+      [at] => Some(at),
+      _ => None,
+   }
 }
 
 /// The size of the element `callee` copies into its frame and hands on, as

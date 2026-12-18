@@ -21,6 +21,7 @@ use phoenix_sigs::locate::{
 
 #[cfg(any(x86_desktop, arm64_desktop))]
 pub mod input;
+pub mod tip;
 
 static GIFT: OnceLock<CodePatch> = OnceLock::new();
 /// Plugins holding the gift button hidden.
@@ -740,6 +741,7 @@ pub mod buttons {
       });
       for button in buttons.iter() {
          if let Some(cell) = icon_button(button, 0.0) {
+            let cell = super::tip::over(cell, button.id);
             ours = push_cell(ours, cell, button, "sunbird-composer");
          }
       }
@@ -993,7 +995,7 @@ pub mod buttons {
    /// Rust ABI like the `Fn::call` slot it fills, see `modal::scrim_press`.
    unsafe fn mouse_press(
       data: *const u8,
-      _event: *mut u8,
+      event: *mut u8,
       phase: u8,
       hitbox: *const c_void,
       window: *const c_void,
@@ -1008,7 +1010,10 @@ pub mod buttons {
             if crate::gif_picker::holds(id) {
                crate::gpui_shortcuts::press_after_input(&[b"g"]);
             }
-            let _ = worker().send(id);
+            let _ = worker().send(Press {
+               id,
+               right: crate::double_click::right_press(event.cast()),
+            });
          }
       });
    }
@@ -1139,18 +1144,25 @@ pub mod buttons {
       // SAFETY: GPUI passes a pointer to the `u64` payload of the `Rc` that
       // `build_raw_button` allocated.
       let id = unsafe { *id };
-      let _ = worker().send(id);
+      let _ = worker().send(Press { id, right: false });
    }
 
-   fn worker() -> &'static mpsc::Sender<u64> {
-      static WORKER: OnceLock<mpsc::Sender<u64>> = OnceLock::new();
+   struct Press {
+      id:    u64,
+      right: bool,
+   }
+
+   fn worker() -> &'static mpsc::Sender<Press> {
+      static WORKER: OnceLock<mpsc::Sender<Press>> = OnceLock::new();
       WORKER.get_or_init(|| {
-         let (tx, rx) = mpsc::channel::<u64>();
+         let (tx, rx) = mpsc::channel::<Press>();
          let _ = std::thread::Builder::new()
             .name("sunbird-composer".to_owned())
             .spawn(move || {
-               while let Ok(id) = rx.recv() {
-                  if id & OWNED != 0 {
+               while let Ok(Press { id, right }) = rx.recv() {
+                  if id & OWNED != 0 && right {
+                     imports::right_pressed(id);
+                  } else if id & OWNED != 0 {
                      imports::pressed(id);
                   } else if let Some(engine) = phoenix_runtime::engine() {
                      js::ui::press_composer_button(&engine, id);

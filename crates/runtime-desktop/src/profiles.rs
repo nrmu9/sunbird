@@ -25,6 +25,7 @@ use crate::{
       MIN_SNOWFLAKE,
       callee_at,
       decorate,
+      drawn_for,
    },
    redraw::{
       self,
@@ -195,7 +196,7 @@ unsafe extern "C" fn profile_detour(
    let Some(user_id) = (unsafe { user_at(base, slot, found.user_offset) }) else {
       return node;
    };
-   let Ok(Some(drawn)) = std::panic::catch_unwind(|| MEMBERS.lookup(user_id)) else {
+   let Ok(Some(drawn)) = std::panic::catch_unwind(|| drawn_for(user_id, false)) else {
       return node;
    };
    if drawn

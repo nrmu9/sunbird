@@ -332,6 +332,11 @@ pub fn install(ix: &crate::located::LazyIndex<'_>, found: &http::HttpTransport) 
    let _ = RUNTIME.set(located);
 }
 
+/// Discord's drop for a streamed response, where its transport was located.
+pub fn response_drop() -> Option<ResponseDropFn> {
+   Some(RUNTIME.get()?.as_ref().ok()?.response_drop)
+}
+
 /// `N` words of `req` from byte `at`.
 ///
 /// # Safety

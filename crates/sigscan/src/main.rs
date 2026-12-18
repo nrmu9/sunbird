@@ -654,6 +654,10 @@ fn check(
                   })
                   .map(|found| modal_line(&found))
             });
+            checks.report("timeout icon", || {
+               locate::header::timeout_icon(ix)
+                  .map(|icon| format!("{}, its text {}", at(icon.build), at(icon.text)))
+            });
             checks.report("header name style", || {
                header
                   .as_ref()
@@ -682,6 +686,16 @@ fn check(
                         style.height
                      )
                   })
+            });
+            checks.report("node style", || {
+               let header = header
+                  .as_ref()
+                  .map_err(|_| "needs the message header".to_owned())?;
+               let layout = layouts
+                  .as_ref()
+                  .map_err(|_| "needs the layouts".to_owned())?;
+               let text = locate::header::node_text(ix, header)?;
+               locate::header::node_style(ix, &text, layout.style.display).map(at)
             });
          },
          // Desktop Phoenix built for arm64, on macOS or Linux.

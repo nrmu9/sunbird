@@ -21,6 +21,7 @@ use crate::{
    Choice,
    Chosen,
    Control,
+   SettingSlider,
    js::{
       Engine,
       Registry,
@@ -123,6 +124,8 @@ pub struct Definition<'js> {
    pub kind:        Kind<'js>,
    /// A text setting edited over several lines.
    pub multiline:   bool,
+   /// The track a number is picked on.
+   pub slider:      Option<SettingSlider>,
    on_change:       Option<Function<'js>>,
 }
 
@@ -397,6 +400,20 @@ fn define<'js>(
          multiline: spec
             .get::<_, Option<bool>>("multiline")?
             .unwrap_or_default(),
+         slider: spec
+            .get::<_, Option<Object<'js>>>("slider")?
+            .map(|track| {
+               rquickjs::Result::Ok(SettingSlider::new(
+                  track.get("min")?,
+                  track.get("max")?,
+                  track.get("step")?,
+                  &track
+                     .get::<_, Option<Vec<f64>>>("marks")?
+                     .unwrap_or_default(),
+               ))
+            })
+            .transpose()?
+            .flatten(),
          on_change: spec.get("onChange")?,
          kind,
          key,

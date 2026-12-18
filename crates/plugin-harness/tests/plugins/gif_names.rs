@@ -118,7 +118,10 @@ scenario!(forgets_a_gif_deleted_from_the_library, |app| {
    assert_eq!(app.command("gifs", ""), CommandOutcome::Nothing);
    assert_eq!(app.page().texts(), [":jolly:"]);
 
+   // The old list goes and the new one comes in a single drawing.
+   let drawn = app.page_updates();
    app.page().press(3);
+   assert_eq!(app.page_updates(), drawn + 1);
 
    assert_eq!(app.page().texts(), [
       "No GIFs yet. Right-click a message with a GIF and pick Name This GIF"

@@ -12,12 +12,14 @@ use std::sync::{
 };
 
 use phoenix_runtime::{
+   MenuTarget,
    PageEvent,
    js::Engine,
    store,
 };
 use phoenix_ui_mobile::{
    Op,
+   Prop,
    Props,
 };
 use phoenix_wire::{
@@ -51,6 +53,7 @@ use crate::{
       double_tap,
       commands,
       emoji,
+      events,
       menu::{
          Answer,
          MenuItem,
@@ -69,11 +72,14 @@ use crate::{
       targets::Target,
       tree,
       wasm,
+      wasm::Subject,
    },
 };
 
 pub enum Job {
    Refresh(Target),
+   /// Press a node of Phoenix's.
+   PressNode(i32),
    Evaluate(ContributionId, Place),
    Evaluated(ContributionId, Place, Outcome),
    Press(ContributionId, Place),
@@ -129,11 +135,11 @@ pub enum Job {
       items:  Vec<MenuItem>,
       answer: Answer,
    },
-   /// Press wasm action `action` on `message` with its child row `child`.
+   /// Press wasm action `action` on `on` with its child row `child`.
    ActionChild {
-      action:  u64,
-      child:   u32,
-      message: String,
+      action: u64,
+      child:  u32,
+      on:     Subject,
    },
    /// Close menu `menu`, answering `index`.
    CloseMenu {
@@ -272,6 +278,10 @@ pub fn queue(job: Job) {
 pub fn run(job: Job) -> Vec<Op> {
    match job {
       Job::Refresh(target) => patches().redraw(target),
+      Job::PressNode(node) => {
+         events::dispatch_event(node, Prop::PRESS.key(), &Value::Obj(Vec::new()));
+         Vec::new()
+      },
       Job::Select {
          pager,
          contribution,
@@ -294,12 +304,8 @@ pub fn run(job: Job) -> Vec<Op> {
          answer,
       } => patches().open_menu(title.as_deref(), body.as_ref(), items, answer),
       Job::CloseMenu { menu, index } => patches().close_menu(menu, index),
-      Job::ActionChild {
-         action,
-         child,
-         message,
-      } => {
-         phoenix_runtime::wasm_action_press(action, Some(child), &message);
+      Job::ActionChild { action, child, on } => {
+         on.press(action, Some(child));
          Vec::new()
       },
       Job::OpenPage {
@@ -390,12 +396,24 @@ fn callback(call: impl FnOnce(&Engine)) -> Vec<Op> {
 /// Runs `contribution`'s press in the engine that owns it.
 fn press(contribution: ContributionId, place: &Place) -> Vec<Op> {
    let context = press_context(place);
-   if wasm::press(contribution, context.message.as_deref()) {
+   if wasm::press(contribution, subject(place, &context)) {
       return Vec::new();
    }
    callback(|engine| {
       ui_press(engine, contribution, &context);
    })
+}
+
+/// What a menu at `place` is on.
+fn subject(place: &Place, context: &UiContext) -> Option<Subject> {
+   match place {
+      Place::Channel(id) => Some(Subject::Menu(MenuTarget::Channel, id.parse().ok()?)),
+      Place::Guild(id) => {
+         let id = id.clone().or_else(open_guild)?;
+         Some(Subject::Menu(MenuTarget::Guild, id.parse().ok()?))
+      },
+      _ => context.message.clone().map(Subject::Message),
+   }
 }
 
 fn evaluate(contribution: ContributionId, place: Place) -> Vec<Op> {
@@ -415,7 +433,11 @@ fn evaluate(contribution: ContributionId, place: Place) -> Vec<Op> {
    }
    // A message action's `visible` decides on the message, so it gets the
    // same context as the press.
-   let context = if target == Some(Target::Action) {
+   let action = matches!(
+      target,
+      Some(Target::Action | Target::ActionTop | Target::ChannelAction | Target::ServerAction)
+   );
+   let context = if action {
       press_context(&place)
    } else {
       UiContext {
@@ -433,9 +455,7 @@ fn evaluate(contribution: ContributionId, place: Place) -> Vec<Op> {
       }
    };
    let owned = match &place {
-      _ if target == Some(Target::Action) => {
-         wasm::visible(contribution, context.message.as_deref())
-      },
+      _ if action => wasm::visible(contribution, subject(&place, &context)),
       Place::Message(id) | Place::User(Some(id)) => wasm::render(contribution, id),
       _ => None,
    };
@@ -451,6 +471,9 @@ fn evaluate(contribution: ContributionId, place: Place) -> Vec<Op> {
 /// Evaluates member or header decoration `contribution` for the user `place`
 /// is about, or draws nothing when there is none, like in a group DM.
 fn decorate(contribution: ContributionId, place: Place) -> Vec<Op> {
+   if !wasm::draws_at(contribution, &place) {
+      return patches().evaluated(contribution, place, Outcome::Text(None));
+   }
    let known = patches().users.get(&place).cloned();
    let user = if let Some(user) = known {
       user
@@ -468,7 +491,7 @@ fn decorate(contribution: ContributionId, place: Place) -> Vec<Op> {
                },
             }
          },
-         Place::MessageNear { .. } | Place::Screen => None,
+         Place::MessageNear { .. } | Place::Guild(_) | Place::Screen => None,
       };
       let mut state = patches();
       if state.users.len() >= RESULTS_CAP {
@@ -628,6 +651,15 @@ struct Me {
 #[derive(Deserialize)]
 struct Selected {
    channel_id: Snowflake,
+   guild_id:   Option<Snowflake>,
+}
+
+/// The open server, or `None` in DMs.
+pub fn open_guild() -> Option<String> {
+   let database = store::database(&phoenix_runtime::state()?.files_dir()).ok()?;
+   let selected = store::meta(&database, "selected").ok().flatten()?;
+   let selected = serde_json::from_str::<Selected>(&selected).ok()?;
+   selected.guild_id.map(Into::into)
 }
 
 /// `ctx` for a press: the open channel, and the message when there is one.

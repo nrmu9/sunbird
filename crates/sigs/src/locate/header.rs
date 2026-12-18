@@ -148,6 +148,53 @@ pub fn message_header(ix: &Index<'_>) -> Found<MessageHeader> {
    })
 }
 
+/// The icon headers draw on a timed out author, see [`timeout_icon`].
+#[cfg(desktop_locators)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TimeoutIcon {
+   /// `icon(message id, app) -> element`.
+   pub build: usize,
+   /// Its call of translate for the tooltip's text.
+   pub text:  usize,
+}
+
+/// Locates [`TimeoutIcon`]: the function loading both the icon's element id
+/// template and the tooltip's key, which its next call translates.
+#[cfg(desktop_locators)]
+pub fn timeout_icon(ix: &Index<'_>) -> Found<TimeoutIcon> {
+   const ID: &[u8] = b"\x0dtimeout-icon-\xc0\x00";
+   const KEY: &[u8] = b"GUILD_COMMUNICATION_DISABLED_ICON_TOOLTIP_BODY";
+
+   let id = one("timeout icon template", &ix.text(ID))?;
+   let builders = ix.loaders(id..id + 1);
+   let build = only(
+      builders.iter().map(|func| func.start).collect(),
+      "timeout icon",
+   )?;
+   let build = ix.func(build)?;
+   let key = ix
+      .text(KEY)
+      .into_iter()
+      .flat_map(|key| ix.loads_of(key..key + 1))
+      .map(|(site, _)| site)
+      .filter(|&site| {
+         ix.function(site)
+            .is_some_and(|func| func.start == build.start)
+      })
+      .collect::<Vec<_>>();
+   let key = only(key, "timeout tooltip key")?;
+   let text = build
+      .steps()
+      .iter()
+      .find(|step| step.at > key && matches!(step.op, Op::Call(_)))
+      .ok_or("the timeout tooltip's key goes to no call")?
+      .at;
+   Ok(TimeoutIcon {
+      build: build.start,
+      text,
+   })
+}
+
 /// Whether `func` wraps its second argument as a node child: a zero tag and
 /// the handle 8 bytes after it, both on the stack.
 fn is_child_node(ix: &Index<'_>, func: usize) -> bool {
@@ -197,7 +244,7 @@ fn is_child_node(ix: &Index<'_>, func: usize) -> bool {
 
 /// The nearest call before `steps[at]` whose result `reg` holds there, as
 /// `(index, callee)`.
-fn feeder(isa: Isa, steps: &[Step], at: usize, reg: Reg) -> Option<(usize, usize)> {
+pub(crate) fn feeder(isa: Isa, steps: &[Step], at: usize, reg: Reg) -> Option<(usize, usize)> {
    (0..at)
       .rev()
       .filter(|&from| flow::calls(&steps[from]))
@@ -1318,4 +1365,77 @@ fn inlined_scale<'st>(ix: &Index<'_>, after: &'st [Step]) -> Option<(Scale, f32,
          &after[rest + used..],
       ))
    })
+}
+
+/// `node_style(&node) -> &mut StyleRefinement`, the style Discord's node
+/// setters write.
+///
+/// It is the getter a setter calls before storing `1` at the style's
+/// `display` (GPUI's `flex()`), among the calls most often made on a new
+/// node.
+pub fn node_style(ix: &Index<'_>, text: &NodeText, display: usize) -> Found<usize> {
+   const AFTER: usize = 8;
+   const SETTER: usize = 12;
+   const SETTERS: usize = 16;
+   let isa = ix.isa;
+   let (Some(arg0), ret) = (isa.arg(0), isa.ret()) else {
+      return Err("no argument registers".to_owned());
+   };
+   let display = isize::try_from(display).map_err(|err| err.to_string())?;
+   let mut setters = Vec::new();
+   for func in ix.funcs(ix.call_sites(text.new)).iter() {
+      let steps = func.steps();
+      for (at, step) in steps.iter().enumerate() {
+         if step.op != Op::Call(text.new) {
+            continue;
+         }
+         let after = &steps[at + 1..steps.len().min(at + 1 + AFTER)];
+         let Some(call) = after.iter().position(|step| matches!(step.op, Op::Call(_))) else {
+            continue;
+         };
+         let passes = after[..call].iter().any(|step| {
+            step.op
+               == Op::Move {
+                  dst: arg0,
+                  src: ret,
+               }
+         });
+         if let (true, Op::Call(setter)) = (passes, after[call].op) {
+            setters.push(setter);
+         }
+      }
+   }
+   setters.sort_unstable();
+   let mut counted = setters
+      .chunk_by(|a, b| a == b)
+      .map(|run| (run.len(), run[0]))
+      .collect::<Vec<_>>();
+   counted.sort_unstable_by(|a, b| b.cmp(a));
+   let mut getters = counted
+      .into_iter()
+      .take(SETTERS)
+      .map(|(_, setter)| setter)
+      .filter_map(|setter| {
+         let mut steps = ix.func(setter).ok()?.steps();
+         steps.truncate(SETTER);
+         let call = steps
+            .iter()
+            .position(|step| matches!(step.op, Op::Call(_)))?;
+         let Op::Call(getter) = steps[call].op else {
+            return None;
+         };
+         let flex = Op::Store {
+            value:  Value::Imm(1),
+            base:   ret,
+            offset: display,
+            size:   1,
+         };
+         // Windows builds put a `nop` after the call.
+         let next = steps[call + 1..].iter().find(|step| step.op != Op::Other)?;
+         (next.op == flex).then_some(getter)
+      })
+      .collect::<Vec<_>>();
+   getters.sort_unstable();
+   getters.dedup();
+   one("node style", &getters)
 }

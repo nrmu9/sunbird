@@ -69,6 +69,7 @@ names! {
       GuildCreate = "GUILD_CREATE",
       GuildDelete = "GUILD_DELETE",
       GuildMemberUpdate = "GUILD_MEMBER_UPDATE",
+      GuildMembersChunk = "GUILD_MEMBERS_CHUNK",
       GuildEmojisUpdate = "GUILD_EMOJIS_UPDATE",
       GuildStickersUpdate = "GUILD_STICKERS_UPDATE",
       ChannelCreate = "CHANNEL_CREATE",
@@ -147,6 +148,8 @@ names! {
       FolderColumn = "folder-column",
       /// Profile popouts draw every role in their list, not just the ones that fit.
       ExpandProfileRoles = "expand-profile-roles",
+      /// Discord's own Delete deletes a message without asking, as with Shift held.
+      NoDeleteConfirm = "no-delete-confirm",
       /// Forwarding to one destination keeps the current channel open.
       StayAfterForward = "stay-after-forward",
       /// Stops F1 from opening Discord's help page.
@@ -197,6 +200,21 @@ names! {
       /// Selecting a server in a closed folder, as switching channels does, opens that folder.
       /// Desktop.
       FolderForceOpen = "folder-force-open",
+      /// User mentions in messages take the member's role color, text and pill, as
+      /// Discord's own mentions of a role do. x86-64 desktop.
+      RoleColorMentions = "role-color-mentions",
+      /// User mentions in the message box take the member's role color, text and
+      /// pill. x86-64 desktop.
+      RoleColorComposerMentions = "role-color-composer-mentions",
+      /// Role headers in the member list take their role's color. x86-64 desktop.
+      RoleColorMemberList = "role-color-member-list",
+      /// People in a server's voice channels take their role color in the channel list. x86-64
+      /// desktop.
+      RoleColorVoiceUsers = "role-color-voice-users",
+      /// People in the dialog of who reacted take their role color. x86-64 desktop.
+      RoleColorReactors = "role-color-reactors",
+      /// People in the dialog of who voted in a poll take their role color. x86-64 desktop.
+      RoleColorPollVoters = "role-color-poll-voters",
    }
 }
 
@@ -205,6 +223,14 @@ names! {
 #[must_use]
 pub fn quick_reactions(count: u8) -> String {
    format!("quick-reactions-{count}")
+}
+
+/// The `tweaks.take` name that mixes `percent` (0 to 100) of the author's role
+/// color into message text on x86-64 desktop, as CSS's `color-mix(in oklab)`
+/// does. The highest any plugin holds wins.
+#[must_use]
+pub fn role_color_messages(percent: u8) -> String {
+   format!("role-color-messages-{percent}")
 }
 
 /// The `tweaks.take` name that plays Discord's own sounds (notifications,
@@ -249,6 +275,30 @@ names! {
 }
 
 names! {
+   /// Discord's own rows in its context menus, which `ui.action.place` puts a row next to.
+   MenuRow {
+      /// Whichever row the message menu starts with, which phones take a row `before`.
+      First = "first",
+      /// Mark As Read, on people, channels and group DMs.
+      MarkRead = "mark-read",
+      /// Mute or Unmute, on a channel, category, group DM or server.
+      Mute = "mute",
+      /// A server's Privacy Settings.
+      Privacy = "privacy",
+      /// A server member's Roles.
+      Roles = "roles",
+      CloseDm = "close-dm",
+      LeaveGroup = "leave-group",
+      /// A message's Copy Text.
+      CopyText = "copy-text",
+      /// A message's Copy Message Link.
+      CopyLink = "copy-link",
+      /// A message's Delete Message.
+      Delete = "delete",
+   }
+}
+
+names! {
    /// Places `ui.mount` puts a node, by name.
    Slot {
       ComposerActions = "composer-actions",
@@ -288,6 +338,41 @@ names! {
       ChannelEnd = "channel-end",
       /// A row at the bottom of a server's tooltip, on Desktop. The id is the server's.
       ServerTooltip = "server-tooltip",
+      /// The tooltip of the icon Discord draws before a timed out author's name, on Desktop. The
+      /// id is the message's, and the pieces' text takes the place of Discord's.
+      TimeoutTooltip = "timeout-tooltip",
+      /// Above a message's content, on Desktop. The id is the message's, and each piece's text is
+      /// an earlier version, oldest first, drawn dimmed in the message's type with Discord's
+      /// "(edited)" after it. Hosts from before it refuse it as `not-found-in-this-build`.
+      MessageEdits = "message-edits",
+      /// A message's row, on Desktop. The id is the message's. Pieces are not drawn: the tint
+      /// washes the row's background, its alpha the strength. Hosts from before it refuse it as
+      /// `not-found-in-this-build`.
+      MessageRow = "message-row",
+      /// The toolbar over a hovered message, on Desktop. The id is the message's. Pieces are not
+      /// drawn: answering at all hides Discord's own buttons there, like for a message that is
+      /// gone, and leaves those of `ui.add_message_button`. Hosts from before it refuse it as
+      /// `not-found-in-this-build`.
+      MessageToolbar = "message-toolbar",
+      /// A message's pictures, videos, stickers and emoji, on Desktop. The id is the message's.
+      /// Pieces are not drawn: answering at all draws them in gray, each in color while the
+      /// pointer is on it. Hosts from before it refuse it as `not-found-in-this-build`.
+      MessageMedia = "message-media",
+      /// The author's name in a message's header, on Desktop. The id is the message's, and the
+      /// pieces' text takes the place of Discord's inside the name, so it opens the profile and
+      /// the user's menu as one name. A piece with no color takes the name's. Hosts from before
+      /// it refuse it as `not-found-in-this-build`.
+      AuthorText = "author-text",
+      /// The name in the preview of the message a message replies to, on Desktop, written like
+      /// [`Self::AuthorText`]. The id is the replying message's. Hosts from before it refuse it
+      /// as `not-found-in-this-build`.
+      ReplyAuthorText = "reply-author-text",
+      /// [`Self::MemberName`] in the DM list alone. Hosts from before it refuse it as
+      /// `not-found-in-this-build`.
+      DmName = "dm-name",
+      /// [`Self::MemberName`] everywhere but the DM list. Hosts from before it refuse it as
+      /// `not-found-in-this-build`.
+      NameOutsideDms = "name-outside-dms",
    }
 }
 

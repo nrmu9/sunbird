@@ -8,7 +8,10 @@ use std::{
    path::Path,
    str::FromStr,
    sync::Arc,
-   time::Instant,
+   time::{
+      Duration,
+      Instant,
+   },
 };
 
 use phoenix_hook::image::Image;
@@ -75,7 +78,7 @@ pub enum MountSlot {
    GifPicker,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IconSpec {
    /// A Mana icon by its name in the running build.
    Mana(String),
@@ -92,6 +95,8 @@ pub struct ButtonSpec {
    pub style:    ButtonStyle,
    /// Drawn in the accent tint, like a toggle that is on.
    pub active:   bool,
+   /// Its icon's 0xAARRGGBB while `active`, in place of the accent tint.
+   pub color:    Option<u32>,
    pub disabled: bool,
    /// Rows the button opens as a dropdown instead of sending `press`, from the node's `toggle`
    /// children. Only the GIF picker draws them.
@@ -158,6 +163,8 @@ pub enum Tweak {
    /// Keeps the profile popout's role list drawn whole.
    ExpandProfileRoles,
    StayAfterForward,
+   /// Delete deletes a message right away, as with Shift held.
+   NoDeleteConfirm,
    /// Stops F1 from opening Discord's help page.
    NoF1,
    /// Pressing a mention of a user Discord has not loaded fetches their profile.
@@ -187,6 +194,10 @@ pub enum Tweak {
    PlainFolderIcons,
    /// Server folders open and close as the selection moves.
    Folders(FolderAct),
+   /// Members' names take their role color where Discord gives them none.
+   RoleColors(RoleColorPlace),
+   /// This percentage of the author's role color is mixed into message text.
+   RoleColorMessages(u8),
    /// The message hover bar shows this many quick reactions.
    QuickReactions(u8),
    /// Discord's own sounds play at this percentage of their volume.
@@ -209,10 +220,28 @@ pub enum FolderAct {
    ForceOpen,
 }
 
+/// Where [`Tweak::RoleColors`] colors names.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RoleColorPlace {
+   /// User mentions in messages.
+   Mentions,
+   /// User mentions in the message box.
+   ComposerMentions,
+   /// The headers of roles in the member list.
+   MemberList,
+   /// People in voice, under their channel.
+   VoiceUsers,
+   /// The dialog of who reacted to a message.
+   Reactors,
+   /// The dialog of who voted in a poll.
+   PollVoters,
+}
+
 /// The name of [`Tweak::QuickReactions`] before its count, like
 /// `quick-reactions-5`.
 const QUICK_REACTIONS: &str = "quick-reactions-";
 const SOUND_VOLUME: &str = "sound-volume-";
+const ROLE_COLOR_MESSAGES: &str = "role-color-messages-";
 
 /// The names wasm plugins take tweaks by, in `tweaks.take`.
 impl FromStr for Tweak {
@@ -230,6 +259,7 @@ impl FromStr for Tweak {
          "folder-column" => Self::FolderColumn,
          "expand-profile-roles" => Self::ExpandProfileRoles,
          "stay-after-forward" => Self::StayAfterForward,
+         "no-delete-confirm" => Self::NoDeleteConfirm,
          "no-f1" => Self::NoF1,
          "open-unloaded-users" => Self::OpenUnloadedUsers,
          "super-reactions" => Self::SuperReactions,
@@ -249,12 +279,21 @@ impl FromStr for Tweak {
          "folder-close-others" => Self::Folders(FolderAct::CloseOthers),
          "folder-close-selected" => Self::Folders(FolderAct::CloseSelected),
          "folder-force-open" => Self::Folders(FolderAct::ForceOpen),
+         "role-color-mentions" => Self::RoleColors(RoleColorPlace::Mentions),
+         "role-color-composer-mentions" => Self::RoleColors(RoleColorPlace::ComposerMentions),
+         "role-color-member-list" => Self::RoleColors(RoleColorPlace::MemberList),
+         "role-color-voice-users" => Self::RoleColors(RoleColorPlace::VoiceUsers),
+         "role-color-reactors" => Self::RoleColors(RoleColorPlace::Reactors),
+         "role-color-poll-voters" => Self::RoleColors(RoleColorPlace::PollVoters),
          _ => {
             if let Some(options) = name.strip_prefix("stream-codecs:") {
                return options.parse().map(Self::StreamCodecs);
             }
             if let Some(percent) = name.strip_prefix(SOUND_VOLUME) {
                return percent.parse().map(Self::SoundVolume).map_err(drop);
+            }
+            if let Some(percent) = name.strip_prefix(ROLE_COLOR_MESSAGES) {
+               return percent.parse().map(Self::RoleColorMessages).map_err(drop);
             }
             let count = name.strip_prefix(QUICK_REACTIONS).ok_or(())?;
             return count.parse().map(Self::QuickReactions).map_err(drop);
@@ -289,6 +328,32 @@ pub enum Decoration {
    /// Under a message's content like [`Self::MessageContent`], its text
    /// taken as Discord markup in the message's server and channel.
    MessageContentMarkup,
+   /// The tooltip of the icon on a timed out author, by message id.
+   TimeoutTooltip,
+   /// Above a message's content, by message id: each piece's text an earlier
+   /// version, drawn dimmed in the body's type with Discord's "(edited)".
+   MessageEdits,
+   /// A message's row, which a decorator's tint washes, its alpha the share,
+   /// by message id.
+   MessageRow,
+   /// The toolbar over a message, whose own buttons a drawing hides, by
+   /// message id.
+   MessageToolbar,
+   /// A message's pictures, which a drawing turns gray, by message id.
+   MessageMedia,
+   /// A [`Note`] under a message's content, by message id. Only
+   /// `add-message-note` draws here.
+   MessageNote,
+   /// The author's name in a message's header, in place of Discord's text, by
+   /// message id.
+   AuthorText,
+   /// The name in a message's reply preview, by the id of the message that
+   /// replies.
+   ReplyAuthorText,
+   /// [`Self::MemberName`] in the DM list alone, by user id.
+   DmName,
+   /// [`Self::MemberName`] everywhere but the DM list, by user id.
+   NameOutsideDms,
 }
 
 /// An icon a decoration draws, filled with `color` (32-bit ARGB). Phones show
@@ -316,6 +381,29 @@ pub struct Rendered {
    pub priority: i32,
    pub pieces:   Vec<Piece>,
    pub tint:     Option<u32>,
+   /// What [`Decoration::MessageNote`] draws, in place of the rest.
+   pub note:     Option<Note>,
+}
+
+/// Lines under a message whose runs follow each other like a sentence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+   /// Who hears presses on its links, for [`crate::wasm_note_press`].
+   pub decorator: u64,
+   pub runs:      Vec<NoteRun>,
+   pub italic:    bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoteRun {
+   Text(String),
+   /// Discord markup.
+   Markup(String),
+   Icon(IconSpec),
+   Link {
+      text: String,
+      id:   u32,
+   },
 }
 
 impl Rendered {
@@ -535,7 +623,8 @@ pub struct PageSpec {
    /// Set when the plugin opened it as a dialog.
    pub dialog: Option<DialogSpec>,
    /// A second tree, drawn in a floating panel's header beside the collapse
-   /// and close controls. Other surfaces ignore it.
+   /// and close controls, or in place of a dialog's title. Other surfaces
+   /// ignore it.
    pub header: Option<PageNode>,
 }
 
@@ -758,11 +847,38 @@ pub enum PageKind {
    Markup(String),
    /// The first child with its siblings floating over it on hover.
    HoverRow,
+   /// The first child in a column `width` wide with the others beside it, each
+   /// side at most `height` tall and scrolling on its own.
+   Panes {
+      width:  u32,
+      height: u32,
+   },
+   /// The first child, whose right click menu lists the others.
+   ContextMenu,
+   /// Its children, whose right click menu is Discord's own on `user`, as a
+   /// member of `server` when set.
+   UserMenu {
+      user:   u64,
+      server: Option<u64>,
+   },
+   /// Text tabs, the picked one underlined. Picks report [`PageEvent::Typed`]
+   /// like a select.
+   Tabs {
+      entries:  Vec<SelectEntry>,
+      selected: Option<String>,
+   },
    /// Discord's icon for server `guild`, `size` points or the next smaller
    /// size Discord has.
    ServerIcon {
       guild: u64,
       size:  u32,
+   },
+   /// Its children, pressed as one.
+   Clickable,
+   /// A picture across its space, cropped to `height`.
+   Banner {
+      url:    String,
+      height: u32,
    },
 }
 
@@ -786,7 +902,15 @@ pub enum PageControl {
    Badge,
    Markup,
    HoverRow,
+   Panes,
+   ContextMenu,
+   UserMenu,
    ServerIcon,
+   Tabs,
+   Clickable,
+   Banner,
+   /// A tree of the plugin's in place of a dialog's title.
+   DialogHeader,
 }
 
 /// What the user did on a wasm plugin's page.
@@ -838,6 +962,17 @@ pub enum MenuTarget {
    Channel,
    /// A server in the server list.
    Guild,
+   /// The toolbar over a hovered message, where a row is a button.
+   MessageToolbar,
+}
+
+/// Which side of one of Discord's own menu rows a plugin's row goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuSide {
+   Before,
+   After,
+   /// At the end of the group the row is in.
+   With,
 }
 
 /// A wasm plugin's row in a context menu.
@@ -892,6 +1027,15 @@ pub struct WasmCompletions {
    pub rows:   Vec<Completion>,
 }
 
+/// Messages a wasm plugin folds into one row for each run of them, by the
+/// texts that row has for one message and for more, `{count}` in them.
+#[derive(Clone, Debug)]
+pub struct MessageFold {
+   pub id:    u64,
+   pub one:   String,
+   pub other: String,
+}
+
 /// Why a theme or font change did not happen.
 #[derive(Clone, Debug)]
 pub enum LookError {
@@ -935,6 +1079,56 @@ pub enum Gesture {
 pub struct TapModifiers {
    pub ctrl:  bool,
    pub shift: bool,
+}
+
+/// The lens over the media viewer's picture while it is pressed, as each
+/// press starts it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ImageLens {
+   /// How many times as large the lens shows the picture, at least 1.
+   pub zoom:     f64,
+   /// The lens across, in pixels, at least 50.
+   pub size:     f64,
+   /// What a wheel notch adds to the zoom, and a hundredth of what it adds
+   /// to the size with Shift held.
+   pub speed:    f64,
+   /// Turning the wheel up adds.
+   pub inverted: bool,
+   pub square:   bool,
+   /// Shows the picture's pixels unsmoothed.
+   pub nearest:  bool,
+}
+
+/// A wasm plugin's row in the menu on the media viewer's picture.
+#[derive(Clone, Debug)]
+pub struct WasmImageRow {
+   pub id:      u64,
+   /// The same for every row a plugin adds with one tag, so the control the
+   /// user holds outlives the row that replaces it.
+   pub key:     String,
+   pub label:   String,
+   pub control: ImageControl,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ImageControl {
+   Checkbox(bool),
+   Slider {
+      min:      f64,
+      max:      f64,
+      value:    f64,
+      /// How many digits after the point the value keeps.
+      decimals: u32,
+      /// Follows the value over the knob.
+      unit:     String,
+   },
+}
+
+/// What the user did with a [`WasmImageRow`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ImageRowEvent {
+   Toggled(bool),
+   Slid(f64),
 }
 
 /// Keys held down in Discord's window, as a click on a message saw them.
@@ -1114,6 +1308,12 @@ pub trait Platform: Sync {
    /// Hands a queued gateway event to every open gateway until `expires`, where
    /// the platform can, instead of waiting for the next dispatch.
    fn deliver(&self, _event: &str, _data: &str, _expires: Instant) {}
+
+   /// Asks Discord's gateway which of `users` are in `server`. False where the
+   /// platform can't.
+   fn request_members(&self, _server: u64, _users: &[u64]) -> bool {
+      false
+   }
 
    /// A plugin hook changed the text of a message from `original` to `shown`.
    fn rewritten(&self, _original: String, _shown: String) {}
@@ -1298,6 +1498,17 @@ pub trait Platform: Sync {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
+   /// Opens the picture at `url` in the client's media viewer.
+   fn open_image(&self, _url: &str) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// The client's own text for each intl key of `asked` in the language it
+   /// shows, or the English beside it.
+   fn discord_texts(&self, asked: &[(String, String)]) -> Vec<String> {
+      asked.iter().map(|(_, english)| english.clone()).collect()
+   }
+
    /// Holds `tweak` for plugin `plugin`.
    fn take(&self, _plugin: &str, _tweak: Tweak) -> Result<Holding, UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
@@ -1326,6 +1537,45 @@ pub trait Platform: Sync {
    fn message_clicks(&self, _on: bool) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }
+
+   /// Turns clicks on the "(edited)" mark of messages on or off. On, it
+   /// points, and each click reaches [`crate::wasm_edited_click`].
+   fn edited_clicks(&self, _on: bool) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Turns hovers on mentions of users the client has not loaded on or off.
+   /// On, such a mention is written as `<@id>`, and the pointer entering one
+   /// reaches [`crate::wasm_mention_hover`].
+   fn mention_hovers(&self, _on: bool) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Whether a message the client sends can be held until
+   /// [`crate::discord::observe_send`] settles.
+   fn holds_sends(&self) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Shows `text` over composer button `id` for `time`.
+   fn show_tooltip(&self, _id: u64, _text: &str, _time: Duration) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Magnifies the media viewer's picture under the pointer while it is
+   /// pressed, or stops. The zoom and size a press ends with reach
+   /// [`crate::wasm_lens_changed`].
+   fn image_lens(&self, _lens: Option<ImageLens>) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Puts a row in the menu on the media viewer's picture. What the user
+   /// does with it reaches [`crate::wasm_image_row`].
+   fn image_row_added(&self, _row: &WasmImageRow) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   fn image_row_removed(&self, _id: u64) {}
 
    /// The keys held down in Discord's window right now, `None` where the OS
    /// can't tell.
@@ -1428,6 +1678,12 @@ pub trait Platform: Sync {
 
    fn action_removed(&self, _action: &WasmAction) {}
 
+   /// Moves action `id`'s row next to Discord's own row named `row`, like
+   /// `mark-read`, in the menus that have it.
+   fn place_action(&self, _id: u64, _side: MenuSide, _row: &str) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
    /// Adds `action` to the GIF picker's menu. Pressing it reaches
    /// [`crate::wasm_gif_press`].
    fn gif_action_added(&self, _action: &WasmGifAction) -> Result<(), UiRefusal> {
@@ -1442,6 +1698,20 @@ pub trait Platform: Sync {
    }
 
    fn completions_removed(&self, _id: u64) {}
+
+   /// Takes `fold`, with no messages in it until [`Self::fold_updated`].
+   fn fold_added(&self, _fold: MessageFold) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   fn fold_updated(&self, _id: u64, _messages: Vec<u64>) {}
+
+   fn fold_removed(&self, _id: u64) {}
+
+   /// Whether this client has a place to draw `decoration`.
+   fn supports_decoration(&self, _decoration: Decoration) -> Result<(), UiRefusal> {
+      Ok(())
+   }
 
    fn decorator_added(&self, _decorator: &WasmDecorator) {}
 

@@ -75,6 +75,12 @@ world plugin {
    export ui-handler;
    export menu-handler;
    export click-handler;
+   export edited-handler;
+   export mention-handler;
+   export note-handler;
+   export button-handler;
+   export lens-handler;
+   export image-menu-handler;
    export commands-handler;
    export arguments-handler;
    export suggestions-handler;
@@ -85,6 +91,7 @@ world plugin {
    export discord-handler;
    export discord-write-handler;
    export messages-handler;
+   export send-later-handler;
    export gif-handler;
    export voice-join-handler;
    export account-handler;

@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "canary"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -270,6 +270,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "image-zoom"
+version = "1.0.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -439,14 +446,14 @@ dependencies = [
 
 [[package]]
 name = "notification-volume"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
 
 [[package]]
 name = "pin-dms"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -486,7 +493,7 @@ dependencies = [
 
 [[package]]
 name = "quick-delete"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -516,6 +523,13 @@ dependencies = [
 
 [[package]]
 name = "reverse-image-search"
+version = "1.0.1"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
+name = "role-color-everywhere"
 version = "1.0.0"
 dependencies = [
  "sunbird-sdk",
@@ -613,14 +627,14 @@ dependencies = [
 
 [[package]]
 name = "show-me-your-name"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "sunbird-sdk",
 ]
 
 [[package]]
 name = "show-timeout-duration"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -717,7 +731,7 @@ dependencies = [
 
 [[package]]
 name = "translate"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -737,14 +751,14 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "unsuppress-embeds"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "sunbird-sdk",
 ]
 
 [[package]]
 name = "valid-user"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "sunbird-sdk",
 ]

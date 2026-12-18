@@ -17,7 +17,8 @@ struct Options {
       key = "volume",
       title = "Volume",
       description = "How loud notification, call and other app sounds play, from 0 to 100 percent",
-      default = 50.0
+      default = 100.0,
+      slider(min = 0.0, max = 100.0, step = 1.0, marks = [0.0, 25.0, 50.0, 75.0, 100.0])
    )]
    volume: f64,
 }
@@ -46,7 +47,8 @@ struct NotificationVolume;
    settings: Options,
    grants: [],
    description: "Plays notification, call and other app sounds quieter",
-   version: "0.1.0",
+   version: "0.2.0",
+   min_sunbird: "2026.12.18.0650",
    author: "verstummter",
 )]
 impl Plugin for NotificationVolume {

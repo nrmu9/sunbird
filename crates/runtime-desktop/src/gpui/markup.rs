@@ -40,6 +40,8 @@ use crate::markup::{
    Prepared,
 };
 
+pub(super) mod note;
+
 const MONO_FONT: &str = "gg sans mono";
 const FLEX_WRAP: u8 = 1;
 const ALIGN_CENTER: u8 = 4;
@@ -129,7 +131,10 @@ struct Painter<'a> {
    b:       &'a Builder,
    palette: Palette,
    message: u64,
-   base:    [f32; 4],
+   /// Text where markdown sets no other look.
+   base:    Look,
+   /// Of a message's own sizes.
+   scale:   f32,
 }
 
 /// `prepared` as a column of lines, its text in `base` (or Discord's muted
@@ -145,7 +150,8 @@ pub(super) fn draw(
       b,
       palette,
       message,
-      base: base.unwrap_or(palette.muted),
+      base: Look::base(base.unwrap_or(palette.muted)),
+      scale: if message == 0 { 1.0 } else { UNDER },
    };
    let mut column = b.v_stack(2.0);
    let mut quote: Option<RawDiv> = None;
@@ -175,10 +181,11 @@ pub(super) fn draw(
 }
 
 impl Painter<'_> {
-   /// `px` of message-sized markup encoded at the size it is drawn under a
-   /// message.
+   /// `px` of message-sized markup encoded at the size it is drawn: under a
+   /// message at [`UNDER`] of its size, and in a note or a dialog, which has
+   /// no message, at a message's own.
    fn size(&self, px: f32) -> u64 {
-      (self.b.size)(px * UNDER)
+      (self.b.size)(px * self.scale)
    }
 
    fn quote_bar(&self) -> RawDiv {
@@ -218,7 +225,7 @@ impl Painter<'_> {
 
    fn line(&self, prepared: &Prepared, line: &Line, at: usize, jumbo: bool) -> Option<RawDiv> {
       let b = self.b;
-      let mut look = Look::base(self.base);
+      let mut look = self.base;
       match line.kind {
          LineKind::Heading(level) => {
             look.px = match level {
@@ -336,7 +343,13 @@ impl Painter<'_> {
                      .url(if jumbo { 96 } else { 48 })
                      .filter(|_| !matches!(spoiler, Some((_, false))))
                      .and_then(|url| {
-                        super::image_sized(&url, self.size(px), self.size(px), super::gpui_px(0.0))
+                        super::image_sized(
+                           &url,
+                           self.size(px),
+                           self.size(px),
+                           super::gpui_px(0.0),
+                           false,
+                        )
                      });
                   match shown {
                      Some(mut image) => {
@@ -472,6 +485,16 @@ impl Painter<'_> {
    }
 }
 
+/// The longest piece [`words`] leaves in one, so a long link still wraps.
+const LONGEST_WORD: usize = 32;
+
+/// Whether a line may break after `c` with no space, as in Chinese and
+/// Japanese.
+const fn breaks_after(c: char) -> bool {
+   matches!(c, '\u{2E80}'..='\u{A4CF}' | '\u{F900}'..='\u{FAFF}' | '\u{FF00}'..='\u{FFEF}'
+      | '\u{20000}'..='\u{3FFFF}')
+}
+
 /// `text` cut after each run of whitespace, so a wrapping row breaks between
 /// words and keeps the spaces.
 fn words(text: &str) -> impl Iterator<Item = &str> {
@@ -480,7 +503,16 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
       if rest.is_empty() {
          return None;
       }
-      let word_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+      let mut word_end = 0;
+      for (at, c) in rest.chars().enumerate() {
+         if c.is_whitespace() || at == LONGEST_WORD {
+            break;
+         }
+         word_end += c.len_utf8();
+         if breaks_after(c) {
+            break;
+         }
+      }
       let end = rest[word_end..]
          .find(|c: char| !c.is_whitespace())
          .map_or(rest.len(), |gap| word_end + gap);
@@ -532,5 +564,15 @@ mod tests {
       assert_eq!(words("a bc  d ").collect::<Vec<_>>(), ["a ", "bc  ", "d "]);
       assert_eq!(words("  lead").collect::<Vec<_>>(), ["  ", "lead"]);
       assert_eq!(words("").count(), 0);
+   }
+
+   #[test]
+   fn words_break_where_there_are_no_spaces() {
+      assert_eq!(words("你好 ab").collect::<Vec<_>>(), ["你", "好 ", "ab"]);
+      let long = "a".repeat(LONGEST_WORD + 3);
+      assert_eq!(words(&long).map(str::len).collect::<Vec<_>>(), [
+         LONGEST_WORD,
+         3
+      ]);
    }
 }

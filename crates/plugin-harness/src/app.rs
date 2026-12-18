@@ -2,6 +2,7 @@
 
 use std::{
    env,
+   iter,
    process::Command,
    thread,
    time::{
@@ -21,9 +22,14 @@ use phoenix_runtime::{
    DmSectionEvent,
    Gesture,
    HeldKeys,
+   ImageControl,
+   ImageLens,
+   ImageRowEvent,
    Look,
+   MenuSide,
    MenuTarget,
    MountSlot,
+   NoteRun,
    PageEvent,
    PageKind,
    PageNode,
@@ -128,6 +134,10 @@ pub enum Api {
    Profile {
       user: u64,
    },
+   /// A read of `user` alone.
+   User {
+      user: u64,
+   },
    /// One with no name here yet.
    Other {
       method: Method,
@@ -220,6 +230,9 @@ impl Api {
       match (method, &parts[..]) {
          (Method::Get, ["auth", "sessions"]) => return Some(Self::Sessions),
          (Method::Get, ["users", "@me", "settings-proto", "2"]) => return Some(Self::FavoriteGifs),
+         (Method::Get, ["users", user]) if let Ok(user) = user.parse() => {
+            return Some(Self::User { user });
+         },
          _ => {},
       }
       if let (Method::Get, ["users", user, rest]) = (method, &parts[..])
@@ -278,6 +291,14 @@ impl Api {
          user: ProfileUser,
       }
       #[derive(Serialize)]
+      struct Alone {
+         #[serde(flatten)]
+         user:         ProfileUser,
+         banner:       &'static str,
+         accent_color: u32,
+         public_flags: u32,
+      }
+      #[derive(Serialize)]
       struct ProfileUser {
          id:       String,
          username: &'static str,
@@ -295,6 +316,17 @@ impl Api {
                   id:       user.to_string(),
                   username: "stranger",
                },
+            })
+         },
+         Self::User { user } => {
+            serde_json::to_vec(&Alone {
+               user:         ProfileUser {
+                  id:       user.to_string(),
+                  username: "stranger",
+               },
+               banner:       "banner",
+               accent_color: 0x00FF_0000,
+               public_flags: 1 << 22,
             })
          },
          _ => return Vec::new(),
@@ -886,9 +918,24 @@ impl Posted {
 
 #[derive(Serialize)]
 struct Embed {
-   url:   String,
+   url:         String,
    #[serde(skip_serializing_if = "Option::is_none")]
-   title: Option<String>,
+   title:       Option<String>,
+   #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+   kind:        Option<&'static str>,
+   #[serde(skip_serializing_if = "Option::is_none")]
+   description: Option<String>,
+}
+
+/// What a forward quotes.
+#[derive(Serialize)]
+struct Snapshot {
+   message: SnapshotMessage,
+}
+
+#[derive(Serialize)]
+struct SnapshotMessage {
+   content: String,
 }
 
 #[derive(Serialize)]
@@ -932,6 +979,8 @@ pub struct Message {
    embeds:     Vec<Embed>,
    #[serde(rename = "attachments")]
    files:      Vec<File>,
+   #[serde(rename = "message_snapshots", skip_serializing_if = "Vec::is_empty")]
+   forwarded:  Vec<Snapshot>,
 }
 
 impl Message {
@@ -954,12 +1003,27 @@ impl Message {
          flags:      0,
          embeds:     Vec::new(),
          files:      Vec::new(),
+         forwarded:  Vec::new(),
       }
    }
 
    #[must_use]
    pub fn by(mut self, user: u64) -> Self {
       self.author.id = user.to_string();
+      self
+   }
+
+   /// From bot `user`, in an embed that says `content`.
+   #[must_use]
+   pub fn embedded_by_bot(mut self, user: u64, content: &str) -> Self {
+      self.author.id = user.to_string();
+      self.author.bot = true;
+      self.embeds.push(Embed {
+         url:         String::new(),
+         title:       None,
+         kind:        Some("rich"),
+         description: Some(content.to_owned()),
+      });
       self
    }
 
@@ -1018,8 +1082,33 @@ impl Message {
    #[must_use]
    pub fn embed(mut self) -> Self {
       self.embeds.push(Embed {
-         url:   "https://example.com/".to_owned(),
-         title: None,
+         url:         "https://example.com/".to_owned(),
+         title:       None,
+         kind:        None,
+         description: None,
+      });
+      self
+   }
+
+   /// Forwarding a message that says `content`.
+   #[must_use]
+   pub fn forwarding(mut self, content: &str) -> Self {
+      self.forwarded.push(Snapshot {
+         message: SnapshotMessage {
+            content: content.to_owned(),
+         },
+      });
+      self
+   }
+
+   /// `AutoMod`'s report of a message it stopped, quoting `content`.
+   #[must_use]
+   pub fn automod(mut self, content: &str) -> Self {
+      self.embeds.push(Embed {
+         url:         String::new(),
+         title:       None,
+         kind:        Some("auto_moderation_message"),
+         description: Some(content.to_owned()),
       });
       self
    }
@@ -1028,8 +1117,10 @@ impl Message {
    #[must_use]
    pub fn video(mut self, url: &str, title: &str) -> Self {
       self.embeds.push(Embed {
-         url:   url.to_owned(),
-         title: Some(title.to_owned()),
+         url:         url.to_owned(),
+         title:       Some(title.to_owned()),
+         kind:        None,
+         description: None,
       });
       self
    }
@@ -1044,7 +1135,7 @@ impl Message {
 
    /// Sent with @silent, so it notifies nobody.
    #[must_use]
-   pub fn silent(mut self) -> Self {
+   pub const fn silent(mut self) -> Self {
       self.flags |= SUPPRESS_NOTIFICATIONS;
       self
    }
@@ -1086,6 +1177,12 @@ impl App {
       RECORDER.reply(request, status);
    }
 
+   /// Answers the plugin's next `request` with `status`, ahead of what
+   /// [`Self::reply`] answers.
+   pub fn reply_once(&self, request: Api, status: u16) {
+      RECORDER.reply_once(request, status);
+   }
+
    /// The row the plugin added to the message menu.
    ///
    /// # Panics
@@ -1093,9 +1190,23 @@ impl App {
    /// When the plugin added none.
    #[must_use]
    pub fn action(&self) -> Action<'_> {
-      let (id, label) = RECORDER.action(MenuTarget::Message).unwrap_or_else(|| {
+      self.message_action(MenuTarget::Message)
+   }
+
+   /// The button the plugin added to the toolbar over a message.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin added none.
+   #[must_use]
+   pub fn message_button(&self) -> Action<'_> {
+      self.message_action(MenuTarget::MessageToolbar)
+   }
+
+   fn message_action(&self, target: MenuTarget) -> Action<'_> {
+      let (id, label) = RECORDER.action(target).unwrap_or_else(|| {
          panic!(
-            "no message menu row as {}, the plugin called:\n{}",
+            "no {target:?} row as {}, the plugin called:\n{}",
             self.host,
             self.session.trace().join("\n")
          )
@@ -1181,6 +1292,44 @@ impl App {
          .collect()
    }
 
+   /// Presses the row the plugin added to the menu on `server`.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin added none, or is still running ten seconds later.
+   pub fn press_server_action(&self, server: Server) {
+      let action = self.message_action(MenuTarget::Guild);
+      phoenix_runtime::wasm_menu_press(action.id, None, MenuTarget::Guild, server.0);
+      self.settle();
+   }
+
+   /// Who the plugin had Discord look up in which server, in order.
+   #[must_use]
+   pub fn members_asked(&self) -> Vec<(Server, Vec<User>)> {
+      RECORDER
+         .members_asked()
+         .into_iter()
+         .map(|(server, users)| (Server(server), users.into_iter().map(User).collect()))
+         .collect()
+   }
+
+   /// Answers such a lookup of `users` in `server`.
+   ///
+   /// # Panics
+   ///
+   /// When the Discord build has no `GUILD_MEMBERS_CHUNK`.
+   pub fn members_found(&self, server: Server, users: &[User]) {
+      let users = users.iter().map(|user| user.0).collect::<Vec<u64>>();
+      let chunk = RECORDER
+         .discord(|discord| discord.members_chunk(server.0, &users))
+         .expect("the account is in the server");
+      let frame = format!(r#"{{"t":"GUILD_MEMBERS_CHUNK","d":{chunk}}}"#);
+      assert!(
+         self.session.receive(&frame).expect("the plugin settles"),
+         "the Discord build has no GUILD_MEMBERS_CHUNK"
+      );
+   }
+
    /// The button the plugin mounted in `slot`.
    ///
    /// # Panics
@@ -1259,7 +1408,8 @@ impl App {
    #[must_use]
    pub fn send(&self, text: &str) -> Option<String> {
       let open = RECORDER.discord(|discord| discord.open().map(|channel| channel.to_string()));
-      phoenix_runtime::wasm_on_send(text.to_owned(), open.as_deref())
+      let text = phoenix_runtime::wasm_on_send(text.to_owned(), open.as_deref())?;
+      Some(phoenix_runtime::wasm_on_send_later(text, open.as_deref()))
    }
 
    /// Sends `draft` the way the client does, the text past the plugin's send
@@ -1304,18 +1454,36 @@ impl App {
    /// an `R`.
    #[must_use]
    pub fn reads<R: DeserializeOwned>(&self, read: Read, answer: &impl Serialize) -> R {
+      let sent = serde_json::to_vec(answer).expect("the answer is JSON");
+      let (_, got) = self.answered(read, 200, sent);
+      serde_json::from_slice(&got).expect("the plugin leaves an answer of the same shape")
+   }
+
+   /// Has Discord refuse the client's own `read` with `status`, and returns
+   /// what the client then gets when the plugin answered in its place.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin answers with something that is not an `R`.
+   #[must_use]
+   pub fn refused<R: DeserializeOwned>(&self, read: Read, status: u16) -> Option<R> {
+      let (status, got) = self.answered(read, status, b"{}".to_vec());
+      (status == 200).then(|| serde_json::from_slice(&got).expect("the plugin answers an `R`"))
+   }
+
+   fn answered(&self, read: Read, status: u16, sent: Vec<u8>) -> (i32, Vec<u8>) {
       let url = match read {
          Read::Quests => "https://discord.com/api/v9/quests/@me".to_owned(),
          Read::Profile { user } => format!("https://discord.com/api/v9/users/{user}/profile"),
          Read::Badges { user } => format!("https://discord.com/api/v9/users/{user}/badges"),
       };
-      let sent = serde_json::to_vec(answer).expect("the answer is JSON");
+      let status = i32::from(status);
       let got = match discord::watch_response("GET", &url) {
-         Some(watched) => discord::run_response_hooks(watched, 200, sent).1,
-         None => sent,
+         Some(watched) => discord::run_response_hooks(watched, status, sent),
+         None => (status, sent),
       };
       self.settle();
-      serde_json::from_slice(&got).expect("the plugin leaves an answer of the same shape")
+      got
    }
 
    /// The banners the plugin showed, oldest first.
@@ -1460,6 +1628,17 @@ impl App {
       }
    }
 
+   /// How often an open page has been drawn again so far.
+   #[must_use]
+   pub fn page_updates(&self) -> usize {
+      self
+         .session
+         .trace()
+         .iter()
+         .filter(|line| line.starts_with("update_page"))
+         .count()
+   }
+
    /// Lets `time` pass, for a plugin that sleeps, and waits for what it
    /// then does. A sleeping plugin does not count as running.
    ///
@@ -1486,6 +1665,59 @@ impl App {
       RECORDER.hold(HeldKeys::default());
       self.session.wait().expect("the plugin settles");
       taken
+   }
+
+   /// Clicks Discord's "(edited)" mark of message `id`, once what the plugin
+   /// started from it has settled.
+   pub fn click_edited(&self, id: u64) {
+      phoenix_runtime::wasm_edited_click(id);
+      self.session.wait().expect("the plugin settles");
+   }
+
+   /// Moves the pointer onto a mention of each of `users` in turn, faster than
+   /// the plugin answers one, once what it started from them has settled.
+   /// None of them are people Discord has loaded.
+   pub fn hover_mentions(&self, users: &[u64]) {
+      for user in users {
+         phoenix_runtime::wasm_mention_hover(*user);
+      }
+      self.session.wait().expect("the plugin settles");
+   }
+
+   /// The lens plugins put over the media viewer's picture, as the next press
+   /// starts it.
+   #[must_use]
+   pub fn lens(&self) -> Option<ImageLens> {
+      RECORDER.lens()
+   }
+
+   /// Ends a press on the media viewer's picture whose wheel left the lens at
+   /// `zoom` and `size`, once what the plugin started from it has settled.
+   pub fn lens_used(&self, zoom: f64, size: f64) {
+      phoenix_runtime::wasm_lens_changed(zoom, size);
+      self.session.wait().expect("the plugin settles");
+   }
+
+   /// The plugins' rows in the menu on the media viewer's picture, in order.
+   #[must_use]
+   pub fn image_rows(&self) -> Vec<(String, ImageControl)> {
+      RECORDER
+         .image_rows()
+         .into_iter()
+         .map(|(label, control, _)| (label, control))
+         .collect()
+   }
+
+   /// Does `event` with row `label` of that menu, once what the plugin
+   /// started from it has settled.
+   pub fn use_image_row(&self, label: &str, event: ImageRowEvent) {
+      let rows = RECORDER.image_rows();
+      let (.., id) = rows
+         .iter()
+         .find(|(row, ..)| row == label)
+         .unwrap_or_else(|| panic!("no row {label} in {rows:?}"));
+      phoenix_runtime::wasm_image_row(*id, event);
+      self.session.wait().expect("the plugin settles");
    }
 
    /// Has the user take option `option` of the next picker the plugin
@@ -1622,6 +1854,12 @@ impl App {
       })
    }
 
+   /// Whether a plugin folds message `id` into a row like blocked messages'.
+   #[must_use]
+   pub fn folded(&self, id: u64) -> bool {
+      RECORDER.folded(id)
+   }
+
    /// The custom Home DM list layout currently held by the plugin, if any.
    #[must_use]
    pub fn dm_list(&self) -> Option<DmListLayoutSpec> {
@@ -1667,6 +1905,32 @@ impl App {
       Some(serde_json::from_str(&first).expect("the plugin leaves a message"))
    }
 
+   /// The users the plugin had Discord load since the last event, in order.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin loaded something that is no user.
+   #[must_use]
+   pub fn loaded(&self) -> Vec<u64> {
+      while self.session.taken().is_some() {}
+      self.change(Change::Typing {
+         user:    ACCOUNT + 1,
+         channel: 1,
+      });
+      let mut taken = iter::from_fn(|| self.session.taken()).collect::<Vec<String>>();
+      // The typing itself comes last.
+      taken.pop();
+      taken
+         .iter()
+         .map(|user| {
+            serde_json::from_str::<Mentioned>(user)
+               .ok()
+               .and_then(|user| user.id.parse().ok())
+               .expect("the plugin loads users")
+         })
+         .collect()
+   }
+
    /// What the plugin draws at `spot` for the thing with `id`, by priority,
    /// once it has finished what drawing it started.
    ///
@@ -1679,6 +1943,20 @@ impl App {
       drop(phoenix_runtime::wasm_decorate(spot, id));
       self.session.wait().expect("the plugin settles");
       phoenix_runtime::wasm_decorate(spot, id)
+   }
+
+   /// The plugin's note under message `message`.
+   #[must_use]
+   pub fn note(&self, message: u64) -> Option<Note<'_>> {
+      let drawn = self
+         .decorations(Decoration::MessageNote, message)
+         .into_iter()
+         .find_map(|drawn| drawn.note)?;
+      Some(Note {
+         app: self,
+         message,
+         drawn,
+      })
    }
 
    /// The requests the plugin sent to Discord's API, in order.
@@ -1695,7 +1973,7 @@ impl App {
 }
 
 /// A server the account is in.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Server(u64);
 
 impl Server {
@@ -1718,6 +1996,11 @@ impl Server {
    pub fn muted(self) -> Self {
       RECORDER.discord(|discord| discord.mute_server(self.0));
       self
+   }
+
+   /// Has `user` join it without Discord's cache knowing.
+   pub fn member_unseen(self, user: User) {
+      RECORDER.discord(|discord| discord.join_unseen(self.0, user.0));
    }
 
    /// With `members` members, `online` of them online.
@@ -1746,7 +2029,7 @@ impl Server {
 }
 
 /// Someone else on Discord.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct User(u64);
 
 impl User {
@@ -1774,6 +2057,11 @@ impl User {
    /// Makes them a friend of the account who is online.
    pub fn befriend(self) {
       RECORDER.discord(|discord| discord.befriend(self.0));
+   }
+
+   /// Gives them, a friend, a name only the account sees.
+   pub fn friend_nickname(self, name: &str) {
+      RECORDER.discord(|discord| discord.name_friend(self.0, name));
    }
 }
 
@@ -1843,6 +2131,17 @@ impl Channel {
       self.0
    }
 
+   /// `user` says `text` in it. The message's id.
+   pub fn says(self, user: User, text: &str) -> u64 {
+      RECORDER.discord(|discord| discord.say(self.0, user.0, text))
+   }
+
+   /// `user` replies `text` to its newest message, pinging who said that. The
+   /// reply's id.
+   pub fn answers(self, user: User, text: &str) -> u64 {
+      RECORDER.discord(|discord| discord.answer(self.0, user.0, text))
+   }
+
    /// Someone posts a message in it.
    pub fn message(self) {
       RECORDER.discord(|discord| discord.post(self.0, 0));
@@ -1884,6 +2183,7 @@ impl Page<'_> {
          rest.push(footer);
       }
       rest.push(&self.spec.root);
+      rest.extend(self.spec.header.as_ref());
       while let Some(node) = rest.pop() {
          found.push(node);
          rest.extend(node.children.iter().rev());
@@ -1891,7 +2191,7 @@ impl Page<'_> {
       found
    }
 
-   /// Its texts, top to bottom.
+   /// Its texts and markup, top to bottom.
    #[must_use]
    pub fn texts(&self) -> Vec<&str> {
       self
@@ -1899,7 +2199,7 @@ impl Page<'_> {
          .into_iter()
          .filter_map(|node| {
             match &node.kind {
-               PageKind::Text { text, .. } => Some(text.as_str()),
+               PageKind::Text { text, .. } | PageKind::Markup(text) => Some(text.as_str()),
                _ => None,
             }
          })
@@ -1944,6 +2244,39 @@ impl Page<'_> {
          .collect()
    }
 
+   /// Who its rows open Discord's own menu on, with the server each is opened
+   /// for.
+   #[must_use]
+   pub fn user_menus(&self) -> Vec<(User, Option<Server>)> {
+      self
+         .nodes()
+         .into_iter()
+         .filter_map(|node| {
+            match node.kind {
+               PageKind::UserMenu { user, server } => Some((User(user), server.map(Server))),
+               _ => None,
+            }
+         })
+         .collect()
+   }
+
+   /// The labels of its tabs, left to right.
+   #[must_use]
+   pub fn tabs(&self) -> Vec<&str> {
+      self
+         .nodes()
+         .into_iter()
+         .filter_map(|node| {
+            match &node.kind {
+               PageKind::Tabs { entries, .. } => Some(entries),
+               _ => None,
+            }
+         })
+         .flatten()
+         .map(|entry| entry.label.as_str())
+         .collect()
+   }
+
    /// Types `text` into its text box `input`, counted from 0 from the top.
    ///
    /// # Panics
@@ -1961,8 +2294,8 @@ impl Page<'_> {
       self.app.settle();
    }
 
-   /// Picks `value` in its select dropdown `select`, counted from 0 from the
-   /// top.
+   /// Picks `value` in its select dropdown or tabs `select`, counted from 0
+   /// from the top.
    ///
    /// # Panics
    ///
@@ -1972,9 +2305,13 @@ impl Page<'_> {
       let selects = self
          .nodes()
          .into_iter()
-         .filter_map(|node| match &node.kind {
-            PageKind::Select { entries, .. } => Some((node.key, entries)),
-            _ => None,
+         .filter_map(|node| {
+            match &node.kind {
+               PageKind::Select { entries, .. } | PageKind::Tabs { entries, .. } => {
+                  Some((node.key, entries))
+               },
+               _ => None,
+            }
          })
          .collect::<Vec<_>>();
       let (key, entries) = selects[select];
@@ -1984,6 +2321,28 @@ impl Page<'_> {
          entries.iter().map(|e| e.value.as_str()).collect::<Vec<_>>()
       );
       phoenix_runtime::wasm_page_event(self.id, PageEvent::Typed(key, value.to_owned()));
+      self.app.settle();
+   }
+
+   /// Flips its switch or checkbox labeled `label`.
+   ///
+   /// # Panics
+   ///
+   /// When it has none, or the plugin is still running ten seconds later.
+   pub fn switch(&self, label: &str, on: bool) {
+      let key = self
+         .nodes()
+         .into_iter()
+         .find(|node| {
+            matches!(
+               &node.kind,
+               PageKind::Toggle { label: name, .. } | PageKind::Checkbox { label: name, .. }
+               if name == label
+            )
+         })
+         .map(|node| node.key)
+         .expect("the page has the switch");
+      phoenix_runtime::wasm_page_event(self.id, PageEvent::Toggled(key, on));
       self.app.settle();
    }
 
@@ -2060,6 +2419,58 @@ impl Setting<'_> {
    }
 }
 
+/// What a plugin draws under a message with `ui.add-message-note`.
+pub struct Note<'app> {
+   app:     &'app App,
+   message: u64,
+   drawn:   phoenix_runtime::Note,
+}
+
+impl Note<'_> {
+   /// Its runs in a row, without its icons.
+   #[must_use]
+   pub fn text(&self) -> String {
+      self
+         .drawn
+         .runs
+         .iter()
+         .map(|run| {
+            match run {
+               NoteRun::Text(text) | NoteRun::Markup(text) | NoteRun::Link { text, .. } => text,
+               NoteRun::Icon(_) => "",
+            }
+         })
+         .collect()
+   }
+
+   #[must_use]
+   pub const fn italic(&self) -> bool {
+      self.drawn.italic
+   }
+
+   /// Clicks its link `text` and waits for the plugin to finish with it.
+   ///
+   /// # Panics
+   ///
+   /// When it has no such link, or the plugin is still running ten seconds
+   /// later.
+   pub fn click(&self, text: &str) {
+      let link = self
+         .drawn
+         .runs
+         .iter()
+         .find_map(|run| {
+            match run {
+               NoteRun::Link { text: name, id } if name == text => Some(*id),
+               _ => None,
+            }
+         })
+         .expect("the note has the link");
+      phoenix_runtime::wasm_note_press(self.drawn.decorator, self.message, link);
+      self.app.settle();
+   }
+}
+
 /// A button a plugin mounted.
 pub struct Button<'app> {
    app:  &'app App,
@@ -2087,6 +2498,39 @@ impl Button<'_> {
       phoenix_runtime::wasm_button_pressed(self.id);
       self.app.session.wait().expect("the plugin settles");
    }
+
+   /// Presses the button while the keys in `held` are down.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin is still running ten seconds later.
+   pub fn press_holding(&self, held: HeldKeys) {
+      RECORDER.hold(held);
+      self.press();
+      RECORDER.hold(HeldKeys::default());
+   }
+
+   /// Right-clicks the button and waits for the plugin to finish with it.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin is still running ten seconds later.
+   pub fn press_right(&self) {
+      phoenix_runtime::wasm::imports::right_pressed(self.id);
+      self.app.session.wait().expect("the plugin settles");
+   }
+
+   /// The color its icon is drawn in, `None` for Discord's own.
+   #[must_use]
+   pub fn color(&self) -> Option<u32> {
+      self.spec.color.filter(|_| self.spec.active)
+   }
+
+   /// The tooltips the plugin showed over the button, in order.
+   #[must_use]
+   pub fn tooltips(&self) -> Vec<String> {
+      RECORDER.tooltips(self.id)
+   }
 }
 
 /// A row a plugin added to the message menu.
@@ -2100,6 +2544,12 @@ impl Action<'_> {
    #[must_use]
    pub fn label(&self) -> &str {
       &self.label
+   }
+
+   /// Which side of which of Discord's own rows the row asked to be on.
+   #[must_use]
+   pub fn place(&self) -> Option<(MenuSide, String)> {
+      RECORDER.place(self.id)
    }
 
    /// Whether the row shows in the menu of `message`.
@@ -2146,6 +2596,12 @@ impl UserAction<'_> {
    #[must_use]
    pub fn label(&self) -> &str {
       &self.label
+   }
+
+   /// Which side of which of Discord's own rows the row asked to be on.
+   #[must_use]
+   pub fn place(&self) -> Option<(MenuSide, String)> {
+      RECORDER.place(self.id)
    }
 
    /// Whether the row shows in the menu on `user`.

@@ -60,6 +60,7 @@ use sunbird::plugin::{
       Input,
       InputStyle,
       MenuAction,
+      MenuSide,
       MenuTarget,
       Mounted,
       Node,
@@ -72,7 +73,10 @@ use sunbird::plugin::{
       UiError,
    },
 };
-use sunbird_sdk::Event as GatewayEvent;
+use sunbird_sdk::{
+   Event as GatewayEvent,
+   MenuRow,
+};
 
 const STATE_KEY: &str = "state";
 const PIN_ORDER_KEY: &str = "pinOrder";
@@ -888,7 +892,15 @@ fn save_dialog_if_valid() {
 
 fn register_menu(actions: &mut Vec<Action>, tag: Hook, target: MenuTarget, menu: &MenuAction) {
    match ui::add_menu_action(tag.into(), target, menu) {
-      Ok(action) => actions.push(action),
+      Ok(action) => {
+         let row = if target == MenuTarget::User {
+            MenuRow::CloseDm
+         } else {
+            MenuRow::LeaveGroup
+         };
+         let _ = action.place(MenuSide::Before, row.name());
+         actions.push(action);
+      },
       Err(err) => {
          write(
             Level::Warn,
@@ -934,7 +946,8 @@ struct PinDms;
    grants: [gateway],
    platform: "desktop",
    description: "Pin private channels and group DMs into collapsible colored categories",
-   version: "0.1.0",
+   version: "0.1.1",
+   min_sunbird: "2026.12.18.0650",
    author: "Based on Vencord's PinDMs by Ven and Aria",
 )]
 impl Plugin for PinDms {

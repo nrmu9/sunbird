@@ -441,7 +441,7 @@ pub fn fraction(f: f32) -> u64 {
 }
 
 /// `CursorStyle::PointingHand`.
-const CURSOR_POINTING_HAND: u8 = 5;
+pub const CURSOR_POINTING_HAND: u8 = 5;
 /// `Position::Absolute`.
 const POSITION_ABSOLUTE: u8 = 1;
 
@@ -1204,6 +1204,9 @@ pub fn alloc_or_oom_addr() -> Option<usize> {
    SYMBOLS.get().map(|sym| sym.alloc_or_oom as usize)
 }
 
+/// `node_style(&node) -> &mut StyleRefinement`.
+pub type NodeStyleFn = unsafe extern "C" fn(*const *mut c_void) -> *mut u8;
+
 /// A `Div`'s `StyleRefinement`, written through the decoded field offsets.
 pub struct Style {
    ptr:    *mut u8,
@@ -1217,6 +1220,20 @@ impl Style {
    /// `ptr` is a live `StyleRefinement` of `at.bytes` bytes.
    pub const unsafe fn at(ptr: *mut u8, at: &'static StyleOffsets) -> Self {
       Self { ptr, at }
+   }
+
+   /// The style of one of Discord's own nodes, which `getter` reads.
+   ///
+   /// # Safety
+   /// `getter` is the one `header::node_style` located and `node` a live
+   /// handle.
+   pub unsafe fn of_node(getter: NodeStyleFn, node: *mut c_void) -> Option<Self> {
+      let layout = layout()?;
+      // SAFETY: the getter Discord's own setters call on a live handle,
+      // returning its `StyleRefinement`, laid out as GPUI's.
+      let ptr = unsafe { getter(&raw const node) };
+      // SAFETY: `ptr` is that node's live `StyleRefinement`.
+      (!ptr.is_null()).then(|| unsafe { Self::at(ptr, &layout.style) })
    }
 
    fn put<T>(&self, field: usize, value: T) {
@@ -1315,6 +1332,23 @@ impl Style {
          self.put(field, 0u64);
          self.put(field + 8, hsla);
          self.put(field + 0x18, [0u64; 6]);
+      }
+   }
+
+   /// `Some(Background::LinearGradient)` down from clear to `hsla`: tag `1`,
+   /// then the angle and two stops of a color and a share of the way, past the
+   /// unused solid color.
+   pub fn fade_background(&self, hsla: [f32; 4]) {
+      const DOWN: f32 = 180.0;
+      let field = self.at.background;
+      if field + 0x48 <= self.at.bytes {
+         let [h, s, l, _] = hsla;
+         self.put(field, 1u64);
+         self.put(field + 8, [0u64; 2]);
+         self.put(field + 0x18, DOWN);
+         self.put(field + 0x1C, [h, s, l, 0.0, 0.0]);
+         self.put(field + 0x30, [h, s, l, hsla[3], 1.0]);
+         self.put(field + 0x44, 0u32);
       }
    }
 }
@@ -2227,11 +2261,13 @@ pub fn supports_accessories() -> bool {
       .is_some_and(|s| s.div_push_any.is_some() && s.str_into_any.is_some())
 }
 
-/// One accessory line under a message: plain `text`, or its `markup`.
+/// One accessory line under a message: plain `text`, its `markup`, or a
+/// `note`.
 pub struct Line {
    pub text:   String,
    pub color:  Option<u32>,
    pub markup: Option<Arc<crate::markup::Prepared>>,
+   pub note:   Option<Arc<crate::notes::Prepared>>,
 }
 
 /// Wraps a rendered message row `RawAnyElement` in place with native GPUI
@@ -2242,6 +2278,7 @@ pub fn wrap_with_accessories(
    message: u64,
    lines: &[Line],
    tint: Option<u32>,
+   row: Option<u32>,
 ) -> bool {
    let muted = crate::mana_theme::color_to_hsla(
       crate::mana_theme::sunbird_palette().text_muted,
@@ -2271,6 +2308,9 @@ pub fn wrap_with_accessories(
          let [h, sat, l, _] = hsla;
          s.solid_background([h, sat, l, 0.12]);
       });
+   } else if let Some(argb) = row {
+      let hsla = argb_to_hsla(argb);
+      b.style_div(&mut outer, |s| s.solid_background(hsla));
    }
    if !b.push_any(&mut outer, &mut orig) {
       // SAFETY: restore original element if push failed.
@@ -2296,8 +2336,13 @@ pub fn wrap_with_accessories(
          text,
          color,
          markup,
+         note,
       } in lines
       {
+         if let Some(note) = note {
+            acc_box = b.push_div(acc_box, markup::note::draw(&b, note, message));
+            continue;
+         }
          if let Some(markup) = markup {
             acc_box = b.push_div(
                acc_box,
@@ -2569,6 +2614,7 @@ struct ImgSymbols {
    new:       ImgNew,
    into_any:  ImgIntoAnyFn,
    style_box: usize,
+   fit:       Option<usize>,
 }
 
 type RawImg = Scratch<{ layout::IMG_CAP }>;
@@ -2656,6 +2702,7 @@ pub fn locate_img(ix: &crate::located::LazyIndex<'_>) {
       new,
       into_any: unsafe { std::mem::transmute::<usize, ImgIntoAnyFn>(into_any) },
       style_box: found.style_box,
+      fit: found.fit,
    };
    let _ = IMG.set(symbols);
    log::info!("desktop gpui: resolved Img builders {found:x?}");
@@ -2665,11 +2712,34 @@ pub fn locate_img(ix: &crate::located::LazyIndex<'_>) {
 /// `radius`, as an `AnyElement`. A source that parses as a URL is fetched by
 /// GPUI's HTTP client, anything else is read through Discord's asset loader.
 pub fn image_any(source: &str, width: f32, height: f32, radius: f32) -> Option<RawAnyElement> {
-   image_sized(source, gpui_px(width), gpui_px(height), gpui_px(radius))
+   image_sized(
+      source,
+      gpui_px(width),
+      gpui_px(height),
+      gpui_px(radius),
+      false,
+   )
+}
+
+/// An `img(source)` as wide as its space and `height` pixels tall, cropped to
+/// fill that.
+pub fn banner_any(source: &str, height: f32) -> Option<RawAnyElement> {
+   image_sized(source, fraction(1.0), gpui_px(height), gpui_px(0.0), true)
+}
+
+/// Whether this build's pictures can be cropped to their box.
+pub fn has_banners() -> bool {
+   IMG.get().is_some_and(|img| img.fit.is_some())
 }
 
 /// [`image_any`] taking encoded [`gpui_px`] or [`gpui_rems`] lengths.
-fn image_sized(source: &str, width: u64, height: u64, radius: u64) -> Option<RawAnyElement> {
+fn image_sized(
+   source: &str,
+   width: u64,
+   height: u64,
+   radius: u64,
+   cover: bool,
+) -> Option<RawAnyElement> {
    let sym = SYMBOLS.get()?;
    let img = IMG.get()?;
    let mut built = RawImg::zeroed();
@@ -2686,6 +2756,11 @@ fn image_sized(source: &str, width: u64, height: u64, radius: u64) -> Option<Raw
          unsafe { new(&raw mut built, source.as_ptr(), source.len(), app) }
       },
    };
+   if cover {
+      // SAFETY: the `Img`'s `ObjectFit`, which the locator read off `img`
+      // inside the `Img`'s size, under `IMG_CAP`.
+      unsafe { built.as_mut_ptr().add(img.fit?).write(locate::image::COVER) };
+   }
    // SAFETY: the `Img`'s boxed `StyleRefinement`, at the offset decoded from
    // `Img` style setters, which the locator bounds by the `Img`'s size and
    // `locate_img` by `IMG_CAP`.
@@ -2792,7 +2867,7 @@ fn inline_row_weighted(b: &Builder, pieces: &[Piece], font_px: f32, weight: Opti
             let image = icon
                .uri
                .as_deref()
-               .and_then(|uri| image_sized(uri, icon_size, icon_size, radius));
+               .and_then(|uri| image_sized(uri, icon_size, icon_size, radius, false));
             let mut element = image.unwrap_or_else(|| {
                if icon.frames.len() > 1 {
                   DREW_ANIMATED.set(true);
@@ -2909,6 +2984,9 @@ pub fn wrap_with_rows(
    true
 }
 
+/// GPUI's `Overflow::Hidden`.
+pub const OVERFLOW_HIDDEN: u8 = 2;
+
 /// Replaces the `AnyElement` at `slot` with a row of `start` pieces, it, and
 /// `end` pieces pushed to the far end of the space it sits in, `gap` pixels
 /// apart.
@@ -2934,7 +3012,6 @@ pub fn decorate_label(slot: *mut RawAnyElement, start: &[Piece], end: &[Piece], 
       return false;
    }
    if !end.is_empty() {
-      const OVERFLOW_HIDDEN: u8 = 2;
       // A long name gives way and clips instead of running under the end
       // pieces, which keep their width.
       b.style_div(&mut row, |s| {
