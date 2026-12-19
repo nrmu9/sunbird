@@ -2899,7 +2899,8 @@ pub fn take_animation_drawn() -> bool {
 
 /// Adds `pieces` as one more child of a `Div` Discord built by value, like the
 /// member name's row right after the name, `lead` pixels (at 100% zoom) after
-/// the child before them.
+/// the child before them. Text alone is cut where the `Div` runs out of space
+/// before that child gets any shorter.
 pub fn append_pieces(div: *mut c_void, pieces: &[Piece], lead: f32) -> bool {
    let Some(sym) = SYMBOLS.get() else {
       return false;
@@ -2912,9 +2913,16 @@ pub fn append_pieces(div: *mut c_void, pieces: &[Piece], lead: f32) -> bool {
    }
    let b = Builder::new(sym);
    let mut row = inline_row(&b, pieces, NAME_PIECE_PX);
-   if lead > 0.0 {
-      b.style_div(&mut row, |s| s.length(s.at.padding[3], zoomed(lead)));
-   }
+   b.style_div(&mut row, |s| {
+      if lead > 0.0 {
+         s.length(s.at.padding[3], zoomed(lead));
+      }
+      if pieces.iter().all(|piece| piece.icons.is_empty()) {
+         s.length(s.at.min_size[0], gpui_px(0.0));
+         s.float(s.at.flex_shrink, 1e9);
+         s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
+      }
+   });
    let mut any = MaybeUninit::<RawAnyElement>::uninit();
    b.write_any(row, any.as_mut_ptr());
    // SAFETY: `div` is a live `Div` that `Div::child` just returned, whose
