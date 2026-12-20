@@ -392,6 +392,8 @@ unsafe fn row_press(
          if phase == modal::PHASE_BUBBLE {
             PRESSED_ROW.set(Some(row));
          } else if phase == modal::PHASE_CAPTURE && clicked(message, Os::keys_held()) {
+            // A row handler took the press before it could bubble.
+            PRESSED_ROW.set(Some(row));
             // SAFETY: GPUI lends the live App to the listener.
             unsafe { modal::stop_propagation(app) };
          }
