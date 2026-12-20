@@ -1394,7 +1394,9 @@ fn item_style(
 ) -> Found<ItemStyle> {
    let tags = ix.func(rows)?.flat_steps().into_iter().filter_map(|step| {
       match step.op {
-         Op::Cmp { value, .. } | Op::CmpMem { value, .. } => usize::try_from(value).ok(),
+         Op::CmpMem {
+            offset: 0, value, ..
+         } => usize::try_from(value).ok(),
          _ => None,
       }
       .filter(|tag| (1..0x10).contains(tag))
@@ -1404,7 +1406,7 @@ fn item_style(
       .and_then(|tag| u64::try_from(tag).ok());
 
    let flags = item_new(ix, steps, b"mute-guild").and_then(|nested| {
-      Ok(stored_constants(ix, &ix.func(nested)?, 1, size)
+      Ok(stored_constants(ix, &ix.func(nested)?, nested, 1, size)
          .into_iter()
          .filter(|&(_, value)| value == 1)
          .map(|(at, _)| at)
@@ -1419,7 +1421,7 @@ fn item_style(
       })
       .ok();
 
-   let color = stored_constants(ix, build, 1, size)
+   let color = stored_constants(ix, build, new, 1, size)
       .into_iter()
       .filter(|&(_, value)| value == u64::from(ITEM_DANGER))
       .map(|(at, _)| at)
@@ -1429,34 +1431,53 @@ fn item_style(
       .ok()
       .and_then(|names| names.binary_search_by(|name| name.as_str().cmp("Id")).ok())
       .and_then(|id| u64::try_from(id).ok());
-   let icons = ix
-      .func(new)?
-      .callers()
-      .iter()
-      .flat_map(|caller| stored_constants(ix, caller, 2, size))
-      .filter(|&(_, value)| Some(value) == id)
-      .map(|(at, _)| at)
-      .collect();
+   let icon = id.and_then(|id| {
+      let icons = ix
+         .func(new)
+         .ok()?
+         .callers()
+         .iter()
+         .flat_map(|caller| stored_constants(ix, caller, new, 2, size))
+         .filter(|&(_, value)| value == id)
+         .map(|(at, _)| at)
+         .collect();
+      only(icons, "the server menu item icon").ok()
+   });
+   let color = only(color, "the server menu item color").ok();
+   let overlaps = |at| icon.is_some_and(|start| (start..start + 2).contains(&at));
 
    Ok(ItemStyle {
       separator,
-      icon: only(icons, "the server menu item icon").ok(),
-      color: only(color, "the server menu item color").ok(),
-      submenu,
+      icon: icon
+         .filter(|_| !color.is_some_and(overlaps) && !submenu.is_some_and(|s| overlaps(s.flag))),
+      color: color.filter(|&at| !overlaps(at) && submenu.is_none_or(|s| s.flag != at)),
+      submenu: submenu.filter(|s| !overlaps(s.flag) && color != Some(s.flag)),
    })
 }
 
 /// Every constant `func` stores `size` bytes wide into a struct of at most
 /// `limit` bytes, as `(offset, value)`.
 #[cfg(desktop_locators)]
-fn stored_constants(ix: &Index<'_>, func: &Func<'_>, size: u8, limit: usize) -> Vec<(usize, u64)> {
+fn stored_constants(
+   ix: &Index<'_>,
+   func: &Func<'_>,
+   new: usize,
+   size: u8,
+   limit: usize,
+) -> Vec<(usize, u64)> {
    let steps = func.flat_steps();
    let regs = regs_of(ix, &steps);
-   let sp = ix.isa.sp();
+   // Only stores into the result of the most recent item constructor.
+   let out = crate::locate::selectable::holders(ix.isa, &steps, ix.isa.sret());
+   let mut item = None;
+   let constructor = func.start == new;
    steps
       .iter()
       .enumerate()
       .filter_map(|(at, step)| {
+         if let Op::Call(callee) = step.op {
+            item = (callee == new).then_some(regs[at][usize::from(ix.isa.sret())]);
+         }
          let Op::Store {
             value,
             base,
@@ -1466,9 +1487,19 @@ fn stored_constants(ix: &Index<'_>, func: &Func<'_>, size: u8, limit: usize) -> 
          else {
             return None;
          };
-         let field = usize::try_from(offset)
-            .ok()
-            .filter(|&field| wide == size && base != sp && field < limit)?;
+         let field = usize::try_from(offset).ok().filter(|&field| {
+            wide == size
+               && field >= 8
+               && field
+                  .checked_add(usize::from(wide))
+                  .is_some_and(|end| end <= limit)
+         })?;
+         let dest = regs[at][usize::from(base)];
+         if !(constructor && out[at] & (1 << base) != 0)
+            && (item != Some(dest) || dest == Val::Unknown)
+         {
+            return None;
+         }
          Some((field, constant(ix, &regs[at], value)?))
       })
       .collect()
@@ -1645,8 +1676,6 @@ fn item_select(ix: &Index<'_>, build: &Func<'_>) -> Found<(usize, u64)> {
          found.push((handler.start, tag));
       }
    }
-   found.sort_unstable();
-   found.dedup();
    only(found, "the server menu's click handler")
 }
 
@@ -1655,9 +1684,26 @@ fn item_select(ix: &Index<'_>, build: &Func<'_>) -> Found<(usize, u64)> {
 /// rows step like the menu's own builder.
 #[cfg(desktop_locators)]
 fn item_submenu(ix: &Index<'_>, build: &Func<'_>, rows: usize) -> Found<usize> {
-   let mut found = item_handlers(ix, build)
+   let found = item_handlers(ix, build)
       .into_iter()
       .filter(|handler| {
+         if Abi::sret(&[Ptr, Ptr])
+            .check(ix, "server submenu", handler.start)
+            .is_err()
+         {
+            return false;
+         }
+         let Some(id) = ix.isa.slot_arg(1) else {
+            return false;
+         };
+         let mut passed = false;
+         flow::follow(ix.isa, &handler.steps(), id, |step, holds| {
+            passed |=
+               matches!(step.op, Op::Call(_) | Op::Jump(_)) && ix.isa.arg(0).is_some_and(holds);
+         });
+         if !passed {
+            return false;
+         }
          let calls = handler.calls();
          calls.contains(&rows)
             || calls
@@ -1670,8 +1716,6 @@ fn item_submenu(ix: &Index<'_>, build: &Func<'_>, rows: usize) -> Found<usize> {
       })
       .map(|handler| handler.start)
       .collect::<Vec<_>>();
-   found.sort_unstable();
-   found.dedup();
    only(found, "the server menu's submenu builder")
 }
 

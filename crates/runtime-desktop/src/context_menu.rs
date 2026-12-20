@@ -196,7 +196,7 @@ static TARGET_ID_ARG: [OnceLock<usize>; 4] = [const { OnceLock::new() }; 4];
 /// The item type each rows step walks, when it isn't the message menu's.
 static ROWS_ITEMS: [OnceLock<ItemMenu>; 4] = [const { OnceLock::new() }; 4];
 static SELECT_ORIG: OnceLock<(ItemSelectFn, u64)> = OnceLock::new();
-static ITEM_SUBMENU_ORIG: OnceLock<ItemSubmenuFn> = OnceLock::new();
+static ITEM_SUBMENU_ORIG: OnceLock<(ItemSubmenuFn, usize)> = OnceLock::new();
 /// The id prefix of the rows [`menu_item`] makes, short enough that
 /// `smol_str` keeps the whole id inline.
 const ITEM_ID: &str = "sb-";
@@ -332,23 +332,6 @@ impl<T> ClickTable<T> {
       token
    }
 
-   /// The token `value` is under, made the newest again so that the rows of an
-   /// open menu outlast older ones, or a fresh one.
-   fn reuse(&mut self, value: T) -> u64
-   where
-      T: PartialEq,
-   {
-      let held = self
-         .order
-         .iter()
-         .position(|token| self.map.get(token) == Some(&value))
-         .and_then(|at| self.order.remove(at));
-      let Some(token) = held else {
-         return self.insert(value);
-      };
-      self.order.push_back(token);
-      token
-   }
 }
 
 static NEXT_CLICK_TOKEN: AtomicU64 = AtomicU64::new(1);
@@ -596,14 +579,41 @@ fn register_click(click: PendingClick) -> u64 {
       .insert(click)
 }
 
-/// The token of an [`ItemMenu`] row, the same each time an open menu is built
-/// again: its id is what Discord keeps the open submenu and the hovered row by.
-fn item_token(click: PendingClick) -> u64 {
-   CLICKS
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner)
-      .reuse(click)
+/// The live menu owns its row ids. Only a selection needs a pending click,
+/// so a large submenu cannot evict the id of its own parent.
+#[derive(Default)]
+struct ItemIds {
+   target: Option<Target>,
+   tokens: HashMap<u64, u64>,
 }
+
+impl ItemIds {
+   fn begin(&mut self, target: Target, actions: &[ActionMeta]) {
+      if self.target != Some(target) {
+         self.target = Some(target);
+         self.tokens.clear();
+      } else if self.tokens.len() > actions.len() {
+         self
+            .tokens
+            .retain(|id, _| actions.iter().any(|a| a.id == *id));
+      }
+   }
+
+   fn token(&mut self, action: u64) -> u64 {
+      *self
+         .tokens
+         .entry(action)
+         .or_insert_with(|| NEXT_CLICK_TOKEN.fetch_add(1, Ordering::Relaxed))
+   }
+
+   fn click(&self, token: u64) -> Option<PendingClick> {
+      let target = self.target?;
+      let (&action, _) = self.tokens.iter().find(|&(_, &id)| id == token)?;
+      Some(PendingClick { action, target })
+   }
+}
+
+static ITEM_IDS: LazyLock<Mutex<ItemIds>> = LazyLock::new(Mutex::default);
 
 unsafe extern "C" fn menu_action_callback(
    data: *const u64,
@@ -920,7 +930,7 @@ fn install_target_menus(image: &Image<'static>, ix: &crate::located::LazyIndex<'
          let _ = ROWS_ITEMS[slot].set(ItemMenu {
             new,
             text,
-            style: hook_style(image, items.style),
+            style: hook_style(image, slot, items.style),
             ..items
          });
       }
@@ -992,10 +1002,10 @@ fn hook_select(image: &Image<'static>, items: &ItemMenu) -> bool {
 
 /// `style` without its submenu where that can't be hooked, warning of each
 /// part plugin rows go without.
-fn hook_style(image: &Image<'static>, style: ItemStyle) -> ItemStyle {
+fn hook_style(image: &Image<'static>, slot: usize, style: ItemStyle) -> ItemStyle {
    let submenu = style
       .submenu
-      .filter(|submenu| hook_submenu(image, submenu.build));
+      .filter(|submenu| hook_submenu(image, slot, submenu.build));
    for (part, found) in [
       ("separator", style.separator.is_some()),
       ("icons", style.icon.is_some()),
@@ -1010,9 +1020,9 @@ fn hook_style(image: &Image<'static>, style: ItemStyle) -> ItemStyle {
 }
 
 /// Hooks the builder open [`ItemMenu`] submenus get their rows from, once.
-fn hook_submenu(image: &Image<'static>, build: usize) -> bool {
-   if ITEM_SUBMENU_ORIG.get().is_some() {
-      return true;
+fn hook_submenu(image: &Image<'static>, slot: usize, build: usize) -> bool {
+   if let Some((_, installed)) = ITEM_SUBMENU_ORIG.get() {
+      return *installed == slot;
    }
    // SAFETY: runs from `prepare` before Discord threads execute; the detour
    // forwards every argument the builder reads.
@@ -1026,7 +1036,7 @@ fn hook_submenu(image: &Image<'static>, build: usize) -> bool {
    }) else {
       return false;
    };
-   ITEM_SUBMENU_ORIG.set(submenu).is_ok()
+   ITEM_SUBMENU_ORIG.set((submenu, slot)).is_ok()
 }
 
 unsafe extern "C" fn target_detour<const KIND: usize>(
@@ -1342,57 +1352,60 @@ fn append_plugin_actions(syms: &MenuSymbols, vec: *mut RawMenuVec, target: Targe
 /// their own.
 fn append_item_rows(layout: &ItemMenu, vec: *mut RawMenuVec, target: Target) {
    let (actions, visible) = menu_actions(target);
-   let mut rows = Vec::new();
+   ITEM_IDS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .begin(target, &actions);
+   // SAFETY: `vec` is the live Vec of items whose push the locator found.
+   let (push, existing) = unsafe { (VecPusher::new(layout.push), (*vec).len > 0) };
+   let mut separator = layout.style.separator.filter(|_| existing);
+   let append = |mut row: RawMenuItem| {
+      // SAFETY: the native push moves one item, which fits in `row`.
+      unsafe { push.push(vec.cast(), row.as_mut_ptr()) };
+   };
+   let mut add = |action: &ActionMeta, nested: bool| {
+      if let Some(tag) = separator.take() {
+         let mut row = RawMenuItem::zeroed();
+         row.put(0, tag);
+         append(row);
+      }
+      let mut row = menu_item(layout, action);
+      if nested && let Some(submenu) = layout.style.submenu {
+         row.put(submenu.flag, true);
+      }
+      append(row);
+   };
    for action in &visible {
       let mut children = actions
          .iter()
          .filter(|child| child.parent == Some(action.id))
-         .cloned()
-         .collect::<Vec<_>>();
-      if children.is_empty() {
-         rows.push(menu_item(layout, action, target));
-      } else if let Some(submenu) = layout.style.submenu {
-         let mut row = menu_item(layout, action, target);
-         row.put(submenu.flag, true);
-         rows.push(row);
+         .peekable();
+      if children.peek().is_none() {
+         add(action, false);
+      } else if layout.style.submenu.is_some() {
+         if children.any(|child| is_action_visible(child, target)) {
+            add(action, true);
+         }
       } else {
-         // Where the submenu did not decode, the children go flat.
-         submenu_rows(&mut children, PendingSubmenu {
+         let mut flat = children.cloned().collect();
+         submenu_rows(&mut flat, PendingSubmenu {
             parent: action.id,
             target,
          });
-         rows.extend(
-            children
-               .iter()
-               .map(|child| menu_item(layout, child, target)),
-         );
+         for child in &flat {
+            add(child, false);
+         }
       }
-   }
-   // SAFETY: `vec` is the live `Vec` the rows step was handed.
-   let has_existing = unsafe { (*vec).len > 0 };
-   if has_existing
-      && !rows.is_empty()
-      && let Some(tag) = layout.style.separator
-   {
-      let mut separator = RawMenuItem::zeroed();
-      separator.put(0, tag);
-      rows.insert(0, separator);
-   }
-   // SAFETY: `sigs` found it as the push of this `Vec`.
-   let push = unsafe { VecPusher::new(layout.push) };
-   for row in &mut rows {
-      // SAFETY: `vec` is live, and `push` moves one item, which fits `row`.
-      unsafe { push.push(vec.cast(), row.as_mut_ptr()) };
    }
 }
 
 /// `action`'s row as an [`ItemMenu`] item. Its id carries a click token,
 /// which [`select_detour`] turns into the row's handler.
-fn menu_item(layout: &ItemMenu, action: &ActionMeta, target: Target) -> RawMenuItem {
-   let token = item_token(PendingClick {
-      action: action.id,
-      target,
-   });
+fn menu_item(layout: &ItemMenu, action: &ActionMeta) -> RawMenuItem {
+   let token = ITEM_IDS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .token(action.id);
    let id = format!("{ITEM_ID}{token}");
    let mut label: Text = [0; 3];
    let mut item = RawMenuItem::zeroed();
@@ -1432,7 +1445,7 @@ fn row_icon(action: &ActionMeta) -> Option<u16> {
 ///
 /// `id` points to a row's 24-byte id, whose first byte is its length when
 /// `smol_str` keeps it inline, as every id `menu_item` makes is.
-unsafe fn item_click(id: *const u8) -> Option<(u64, PendingClick)> {
+unsafe fn item_click(id: *const u8) -> Option<PendingClick> {
    // SAFETY: `id` is readable for 24 bytes, and the slice starts after the
    // first and is shorter than that.
    let text = unsafe {
@@ -1444,8 +1457,10 @@ unsafe fn item_click(id: *const u8) -> Option<(u64, PendingClick)> {
       .strip_prefix(ITEM_ID)?
       .parse()
       .ok()?;
-   let clicks = CLICKS.lock().unwrap_or_else(PoisonError::into_inner);
-   clicks.map.get(&token).map(|&click| (token, click))
+   ITEM_IDS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .click(token)
 }
 
 /// Answers the submenu of a row [`menu_item`] made with the row's
@@ -1460,13 +1475,13 @@ unsafe extern "C" fn item_submenu_detour(
    s2: u64,
    s3: u64,
 ) -> *mut RawMenuVec {
-   let Some(&submenu) = ITEM_SUBMENU_ORIG.get() else {
+   let Some(&(submenu, slot)) = ITEM_SUBMENU_ORIG.get() else {
       return out;
    };
    // SAFETY: Discord passes the id of the row whose submenu is open.
    let click = unsafe { item_click(id) };
-   if let Some((_, click)) = click
-      && let Some(rows) = ROWS_ITEMS.iter().find_map(OnceLock::get)
+   if let Some(click) = click
+      && let Some(rows) = ROWS_ITEMS[slot].get()
    {
       // SAFETY: `out` is the builder's return slot.
       unsafe { out.write(RawMenuVec::EMPTY) };
@@ -1479,7 +1494,7 @@ unsafe extern "C" fn item_submenu_detour(
          // SAFETY: `sigs` found it as the push of this `Vec`.
          let push = unsafe { VecPusher::new(rows.push) };
          for child in &children {
-            let mut row = menu_item(rows, child, click.target);
+            let mut row = menu_item(rows, child);
             // SAFETY: `push` moves one item, which fits `row`, into the
             // `Vec` written above.
             unsafe { push.push(out.cast(), row.as_mut_ptr()) };
@@ -1511,8 +1526,8 @@ unsafe extern "C" fn select_detour(
    };
    // SAFETY: Discord passes the clicked row's id.
    let click = unsafe { item_click(id) };
-   if let Some((token, _)) = click
-      && let Some(rc) = gpui::alloc_rc_u64(token)
+   if let Some(click) = click
+      && let Some(rc) = gpui::alloc_rc_u64(register_click(click))
    {
       // SAFETY: `out` is the handler's return slot, which holds the tag and an
       // `Rc<dyn Fn>`.
@@ -2030,4 +2045,29 @@ fn press_item(
    // SAFETY: `vec` is the builder's `Vec<MenuItem>`, whose items stay allocated.
    unsafe { (*vec).len = 0 };
    true
+}
+
+#[cfg(test)]
+mod tests {
+   use super::{
+      ItemIds,
+      MAX_PENDING_CLICKS,
+      PendingClick,
+      Target,
+   };
+
+   #[test]
+   fn rebuilding_a_large_menu_keeps_its_parent_and_switching_servers_expires_it() {
+      let mut ids = ItemIds::default();
+      let target = Target::Guild(42);
+      ids.begin(target, &[]);
+      let parent = ids.token(1);
+      for action in 2..=u64::try_from(MAX_PENDING_CLICKS).unwrap() + 1 {
+         ids.token(action);
+      }
+      assert_eq!(parent, ids.token(1));
+      assert!(ids.click(parent) == Some(PendingClick { action: 1, target }));
+      ids.begin(Target::Guild(43), &[]);
+      assert!(ids.click(parent).is_none());
+   }
 }
