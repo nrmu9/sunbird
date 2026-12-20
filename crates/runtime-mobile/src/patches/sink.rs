@@ -491,6 +491,9 @@ impl Patches {
       let (mut orphans, parents) = self.drop_deleted(deleted);
       touched.extend(parents);
       self.drop_held(deleted);
+      // A replacement modal may reuse the hidden one's id.
+      self.confirmations
+         .retain(|_, q| !deleted.contains(&q.modal) && !created.contains_key(&q.modal));
       let renamed = renamed
          .into_iter()
          .filter(|id| !created.contains_key(id) && self.mirror.exists(*id))

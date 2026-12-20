@@ -50,7 +50,7 @@ use crate::{
       banners,
       banners::BannerSpec,
       commands,
-      delete_confirm::Question,
+      delete_confirm,
       double_tap,
       emoji,
       menu::{
@@ -77,7 +77,7 @@ use crate::{
 
 pub enum Job {
    Refresh(Target),
-   ConfirmDelete(Question),
+   ConfirmDelete(i32, Place),
    Evaluate(ContributionId, Place),
    Evaluated(ContributionId, Place, Outcome),
    Press(ContributionId, Place),
@@ -282,7 +282,7 @@ pub fn try_queue(job: Job) -> bool {
 pub fn run(job: Job) -> Vec<Op> {
    match job {
       Job::Refresh(target) => patches().redraw(target),
-      Job::ConfirmDelete(question) => question.answer(),
+      Job::ConfirmDelete(id, on) => delete_confirm::answer(id, on),
       Job::Select {
          pager,
          contribution,
