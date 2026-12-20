@@ -59,6 +59,7 @@ pub mod local;
 pub mod located;
 pub mod markup;
 pub mod native;
+pub mod pending_delete;
 pub mod permissions;
 mod platform;
 pub mod plugin_list;

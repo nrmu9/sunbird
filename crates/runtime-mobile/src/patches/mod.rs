@@ -24,6 +24,8 @@ pub mod mentions;
 pub mod mount;
 pub mod nodes;
 pub mod pages;
+#[cfg(all(target_os = "android", target_arch = "aarch64"))]
+mod pending_delete;
 mod profile;
 pub mod props;
 mod sink;
@@ -552,6 +554,8 @@ pub fn start() {
       return;
    };
    emoji::install();
+   #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+   pending_delete::install();
    bridge::install(Box::new(PatchSink));
    // The chat header and message box are built once, before the first
    // gateway event would attach the bridge.

@@ -1,5 +1,5 @@
-//! Phoenix's pending message actions, which delete your own message on 2498
-//! and 2.0.100825.
+//! Phoenix's pending message actions, which delete your own message on desktop
+//! since 2498 and on Android.
 //!
 //! Deleting a message from the menu first records a pending delete
 //! (`libdiscord.pending_message_actions`, kept across restarts), which takes
@@ -7,6 +7,8 @@
 //! server confirms it, removes the message from the store. Neither step goes
 //! through the gateway registry, so the runtime hooks both to keep a message a
 //! plugin's `MESSAGE_DELETE` hook keeps.
+
+use std::fmt;
 
 use crate::{
    Found,
@@ -40,6 +42,15 @@ pub struct PendingDelete {
    /// A copy of `remove` only the startup replay calls (macOS x86-64
    /// 2.0.101557), with `remove`'s signature.
    pub replay_remove: Option<usize>,
+}
+
+impl fmt::Display for PendingDelete {
+   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+      write!(f, "record {:#x}, remove {:#x}", self.record, self.remove)?;
+      self
+         .replay_remove
+         .map_or(Ok(()), |copy| write!(f, " (replay copy {copy:#x})"))
+   }
 }
 
 /// Locates [`PendingDelete`].
@@ -123,6 +134,9 @@ pub fn pending_delete(ix: &Index<'_>) -> Found<PendingDelete> {
    if removes.is_empty() {
       removes = confirmed_removes(ix, &replay, &replayed, &messages, &steps);
    }
+   if removes.is_empty() {
+      removes = wrapped_removes(ix, &replay, &replayed, &messages, &steps);
+   }
    let [remove] = removes[..] else {
       return Err(format!(
          "pending delete removal matched {} times",
@@ -162,6 +176,41 @@ fn confirmed_removes(
             callers.iter().any(|caller| caller.start == replay.start)
                && others.iter().any(|caller| steps.contains(&caller.start))
                && others.iter().any(|caller| !steps.contains(&caller.start))
+         })
+      })
+      .collect::<Vec<_>>();
+   removes.sort_unstable();
+   removes.dedup();
+   removes
+}
+
+/// The removal where the confirm paths call it next to the other replayed
+/// message operations (Android): it is the only one of them a function outside
+/// `messages.rs` calls, its confirm wrapper in the record's flow. Its other
+/// callers are the replay and `messages.rs` functions in that flow.
+fn wrapped_removes(
+   ix: &Index<'_>,
+   replay: &Func<'_>,
+   replayed: &[usize],
+   messages: &[usize],
+   steps: &[usize],
+) -> Vec<usize> {
+   let mut removes = replayed
+      .iter()
+      .copied()
+      .filter(|callee| messages.contains(callee))
+      .filter(|&callee| {
+         ix.func(callee).is_ok_and(|func| {
+            let callers = func.callers();
+            let wrappers = callers
+               .iter()
+               .filter(|caller| !messages.contains(&caller.start))
+               .collect::<Vec<_>>();
+            callers.iter().any(|caller| caller.start == replay.start)
+               && callers
+                  .iter()
+                  .all(|caller| caller.start == replay.start || steps.contains(&caller.start))
+               && matches!(wrappers[..], [wrapper] if steps.contains(&wrapper.start))
          })
       })
       .collect::<Vec<_>>();
