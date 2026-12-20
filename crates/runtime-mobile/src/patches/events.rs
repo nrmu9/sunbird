@@ -111,6 +111,11 @@ impl Patches {
             continue;
          };
          if *event == Prop::PRESS.key() {
+            if let Some(question) = self.confirmations.remove(node) {
+               question.confirm(self, &mut frames);
+               changed = true;
+               continue;
+            }
             self.delete_pressed(*node);
             self.press_before_menu(*node);
          }

@@ -153,7 +153,7 @@ names! {
       /// Forwarding to one destination keeps the current channel open.
       StayAfterForward = "stay-after-forward",
       /// Discord's own Delete on a message deletes it without asking, as it does on Desktop
-      /// with Shift held.
+      /// with Shift held. Requires the `discord_write` grant.
       NoDeleteConfirm = "no-delete-confirm",
       /// Stops F1 from opening Discord's help page.
       NoF1 = "no-f1",

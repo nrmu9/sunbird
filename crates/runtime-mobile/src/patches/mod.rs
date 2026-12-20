@@ -449,6 +449,7 @@ struct Patches {
    pending:        HashSet<(ContributionId, Place)>,
    /// Delete as pressed in a message's menu, until its question comes.
    delete_pressed: Option<delete_confirm::Pressed>,
+   confirmations:  HashMap<i32, delete_confirm::Question>,
    /// How often each pending answer found its plugin busy.
    busy:           HashMap<(ContributionId, Place), u8>,
    next_id:        i32,

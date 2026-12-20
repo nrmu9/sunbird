@@ -265,11 +265,11 @@ pub fn take_jobs() -> Option<Receiver<Job>> {
 }
 
 pub fn queue(job: Job) {
-   let _ = queued(job);
+   let _ = try_queue(job);
 }
 
 /// [`queue`], returning whether the worker took the job.
-pub fn queued(job: Job) -> bool {
+pub fn try_queue(job: Job) -> bool {
    let sent = WORKER.sender.send(job).is_ok();
    if !sent {
       log::warn!("patches: the worker is gone");

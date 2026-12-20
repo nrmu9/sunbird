@@ -17,25 +17,32 @@ use phoenix_ui_mobile::{
    ViewKind,
    prop,
 };
-use phoenix_wire::Value;
+use phoenix_wire::{
+   Value,
+   encode_view_event,
+};
 
-use crate::patches::{
-   HIDDEN,
-   Patches,
-   Place,
-   aids,
-   events,
-   tweak::Holds,
-   worker::{
-      Job,
-      press_context,
-      queued,
+use crate::{
+   bridge,
+   patches::{
+      HIDDEN,
+      Patches,
+      Place,
+      aids,
+      nodes,
+      patches,
+      tweak::Holds,
+      worker::{
+         Job,
+         press_context,
+         try_queue,
+      },
    },
 };
 
 /// Plugins holding the tweak.
 pub static HOLDS: Holds = Holds::new();
-/// How long Delete's question is waited for.
+/// Includes time spent waiting for the worker.
 const WINDOW: Duration = Duration::from_secs(2);
 
 /// A press on Delete in the menu of the message at `on`.
@@ -46,30 +53,63 @@ pub struct Pressed {
 
 /// Discord asking whether to delete `message`, hidden.
 pub struct Question {
-   /// The message whose Delete was pressed.
-   pressed: Place,
+   pressed: Pressed,
    message: String,
-   yes:     i32,
+   node:    i32,
    modal:   i32,
 }
 
 impl Question {
-   /// Presses Delete, or shows the question when it is about another message,
-   /// like one edited to nothing, or no plugin wants it answered anymore.
    pub fn answer(self) -> Vec<Op> {
-      let asked = press_context(&self.pressed).message_id;
-      if asked.as_deref() == Some(&self.message)
-         && HOLDS.any()
-         && events::dispatch_event(self.yes, Prop::PRESS.key(), &Value::Obj(Vec::new()))
-      {
-         return Vec::new();
+      let matches = match &self.pressed.on {
+         Place::Message(id) => *id == self.message,
+         on => press_context(on).message_id.as_ref() == Some(&self.message),
+      };
+      let modal = self.modal;
+      if matches {
+         // The bridge queues events. Send a one-use plugin node so only the
+         // guest thread can turn this into a real press, after checking again.
+         let id = {
+            let mut state = patches();
+            let id = state.next_id;
+            state.next_id += 1;
+            state.confirmations.insert(id, self);
+            id
+         };
+         if bridge::inject(&press(id)) {
+            return Vec::new();
+         }
+         patches().confirmations.remove(&id);
       }
-      log::warn!("patches: Delete's question was not answered, so it shows");
       vec![Op::Update {
-         id:    self.modal,
+         id:    modal,
          props: shown(true),
       }]
    }
+
+   pub(super) fn confirm(&self, state: &Patches, frames: &mut Vec<Vec<u8>>) {
+      if state.delete_modal(self.node) != Some(self.modal)
+         || state.delete_message(self.node) != Some(&self.message)
+      {
+         return;
+      }
+      if self.pressed.at.elapsed() <= WINDOW
+         && HOLDS.any()
+         && let Some(yes) = state.mirror.find_down(
+            self.node,
+            &|aid| aid.starts_with(aids::ALERT_ACTION_PREFIX),
+            8,
+         )
+      {
+         frames.push(press(yes));
+      } else {
+         nodes::update_node(self.modal, shown(true));
+      }
+   }
+}
+
+fn press(node: i32) -> Vec<u8> {
+   encode_view_event(node, Prop::PRESS.key(), &Value::Obj(Vec::new()))
 }
 
 fn shown(on: bool) -> Props {
@@ -83,15 +123,44 @@ impl Patches {
    /// Notes a press on the message menu's Delete, whose question
    /// [`Self::answer_delete`] then answers.
    pub fn delete_pressed(&mut self, node: i32) {
-      if HOLDS.any()
-         && self.mirror.accessibility_id(node) == Some(aids::MESSAGE_DELETE)
-         && let Some(on) = self.seen.menu_on.clone()
-      {
-         self.delete_pressed = Some(Pressed {
-            at: Instant::now(),
-            on,
+      if self.mirror.accessibility_id(node) == Some(aids::MESSAGE_DELETE) {
+         self.delete_pressed = self.seen.menu_on.clone().filter(|_| HOLDS.any()).map(|on| {
+            Pressed {
+               at: Instant::now(),
+               on,
+            }
          });
       }
+   }
+
+   fn delete_message(&self, node: i32) -> Option<&str> {
+      aids::snowflake(
+         self.mirror.accessibility_id(node)?,
+         aids::DELETE_QUESTION_PREFIX,
+      )
+   }
+
+   fn delete_modal(&self, node: i32) -> Option<i32> {
+      std::iter::successors(Some(node), |&id| self.mirror.parent(id))
+         .take(40)
+         .find(|&id| self.mirror.kind(id) == Some(&ViewKind::Modal))
+   }
+
+   fn question(&mut self, named: &[i32]) -> Option<Question> {
+      self.delete_pressed.as_ref()?;
+      let (node, message) = named
+         .iter()
+         .find_map(|&id| Some((id, self.delete_message(id)?.to_owned())))?;
+      let pressed = self.delete_pressed.take()?;
+      if pressed.at.elapsed() > WINDOW || !HOLDS.any() {
+         return None;
+      }
+      Some(Question {
+         pressed,
+         message,
+         node,
+         modal: self.delete_modal(node)?,
+      })
    }
 
    pub fn answer_delete(
@@ -99,48 +168,11 @@ impl Patches {
       named: &[i32],
       patch_ops: &mut HashMap<i32, (Props, Vec<String>)>,
    ) {
-      if self.delete_pressed.is_none() {
-         return;
-      }
-      let question = named.iter().find_map(|&id| {
-         let aid = self.mirror.accessibility_id(id)?;
-         Some((
-            id,
-            aid.strip_prefix(aids::DELETE_QUESTION_PREFIX)?.to_owned(),
-         ))
-      });
-      let Some((question, message)) = question else {
-         return;
-      };
-      let Some(pressed) = self
-         .delete_pressed
-         .take()
-         .filter(|pressed| pressed.at.elapsed() <= WINDOW)
-      else {
-         return;
-      };
-      let mut modal = question;
-      while self.mirror.kind(modal) != Some(&ViewKind::Modal) {
-         let Some(parent) = self.mirror.parent(modal) else {
-            return;
-         };
-         modal = parent;
-      }
-      let Some(yes) = self.mirror.find_down(
-         question,
-         &|aid| aid.starts_with(aids::ALERT_ACTION_PREFIX),
-         8,
-      ) else {
-         return;
-      };
-      // Hidden only once something will answer or show it.
-      if queued(Job::ConfirmDelete(Question {
-         pressed: pressed.on,
-         message,
-         yes,
-         modal,
-      })) {
-         patch_ops.entry(modal).or_default().0.extend(shown(false));
+      if let Some(question) = self.question(named) {
+         let modal = question.modal;
+         if try_queue(Job::ConfirmDelete(question)) {
+            patch_ops.entry(modal).or_default().0.extend(shown(false));
+         }
       }
    }
 }

@@ -95,7 +95,7 @@ struct QuickDelete;
    grants: [discord_write],
    description: "Deletes messages without asking to confirm",
    version: "2.0.0",
-   min_sunbird: "2026.12.20.1939",
+   min_sunbird: "2026.12.20.2205",
    author: "UX-ZERO, amaanq",
 )]
 impl Plugin for QuickDelete {

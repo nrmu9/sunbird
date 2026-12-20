@@ -2,11 +2,9 @@
 
 use std::sync::{
    Mutex,
+   MutexGuard,
    PoisonError,
-   atomic::{
-      AtomicBool,
-      Ordering,
-   },
+   atomic::Ordering,
 };
 
 use crate::{
@@ -14,44 +12,34 @@ use crate::{
    patches::ACTIVE,
 };
 
-/// The handles plugins hold on one tweak.
-pub struct Holds {
-   on:      AtomicBool,
-   handles: Mutex<Vec<u64>>,
-}
+pub struct Holds(Mutex<Vec<u64>>);
 
 impl Holds {
    pub const fn new() -> Self {
-      Self {
-         on:      AtomicBool::new(false),
-         handles: Mutex::new(Vec::new()),
-      }
+      Self(Mutex::new(Vec::new()))
+   }
+
+   fn handles(&self) -> MutexGuard<'_, Vec<u64>> {
+      self.0.lock().unwrap_or_else(PoisonError::into_inner)
    }
 
    pub fn take(&self) -> u64 {
       let handle = bridge::next_handle();
-      self
-         .handles
-         .lock()
-         .unwrap_or_else(PoisonError::into_inner)
-         .push(handle);
-      self.on.store(true, Ordering::Release);
+      self.handles().push(handle);
       ACTIVE.store(true, Ordering::Release);
       handle
    }
 
-   /// Releases `handle`, false when it is not a hold of this tweak.
    pub fn release(&self, handle: u64) -> bool {
-      let mut handles = self.handles.lock().unwrap_or_else(PoisonError::into_inner);
-      let Some(at) = handles.iter().position(|held| *held == handle) else {
+      let mut handles = self.handles();
+      let Some(at) = handles.iter().position(|&held| held == handle) else {
          return false;
       };
       handles.swap_remove(at);
-      self.on.store(!handles.is_empty(), Ordering::Release);
       true
    }
 
    pub fn any(&self) -> bool {
-      self.on.load(Ordering::Acquire)
+      !self.handles().is_empty()
    }
 }
