@@ -42,9 +42,7 @@ use crate::{
    cache::BoundedCache,
    gpui::{
       NodeStyleFn,
-      OVERFLOW_HIDDEN,
       Style,
-      gpui_px,
    },
    members::{
       HEADERS,
@@ -648,7 +646,7 @@ fn append_icons(
 }
 
 /// Adds `text` to `node` as a node of its own, in the name's typography and
-/// `color` or the header's. With `yields`, it is cut where the row runs out
+/// `color` or the header's. With `clip`, it is cut where the row runs out
 /// of space before the name gets any shorter.
 fn append_text(
    node: *mut c_void,
@@ -656,7 +654,7 @@ fn append_text(
    fns: &TextFns,
    text: &str,
    color: Option<u32>,
-   yields: bool,
+   clip: bool,
 ) -> *mut c_void {
    let text = SmolStr::new(text);
    // SAFETY: runs on the render thread inside the header builder, where
@@ -677,17 +675,11 @@ fn append_text(
       {
          piece = (fns.color)(piece, accessories::argb_to_rgba(argb));
       }
-      if yields
+      if clip
          && !piece.is_null()
          && let Some(style) = fns.node.and_then(|node| Style::of_node(node, piece))
       {
-         // GPUI's `WhiteSpace::Nowrap`.
-         const NOWRAP: u8 = 1;
-         style.length(style.at.min_size[0], gpui_px(0.0));
-         // The name shrinks by 1, and losing any of a pixel cuts it short.
-         style.float(style.at.flex_shrink, 1e9);
-         style.set(style.at.white_space, NOWRAP);
-         style.set(style.at.overflow_x, OVERFLOW_HIDDEN);
+         style.clip_name_suffix();
       }
       if !piece.is_null() {
          piece = (fns.push)(piece, &raw const text);
@@ -754,8 +746,8 @@ pub fn append_to_node(
 }
 
 /// Appends the decorations' icons to `node` in `icon_size` px boxes, or their
-/// text where they drew none, and returns the node's handle. With
-/// `pad_icons`, icons also get a space after them, before text or whatever
+/// text where they drew none, and returns the node's handle. In a
+/// message header, icons also get a space after them, before text or whatever
 /// follows, and the last item does too: the header's name carries the gap
 /// before the next thing in the row (the guild or APP tag), so what is placed
 /// after the name would otherwise touch it. Member rows space their children
@@ -765,7 +757,7 @@ fn append_drawn(
    mut node: *mut c_void,
    drawn: Vec<RenderedAccessory>,
    icon_size: f32,
-   pad_icons: bool,
+   message_header: bool,
 ) -> *mut c_void {
    // The name keeps its own gap, so only text right after other text needs one.
    // SVG leaves keep none, so icons right after any text get a space first.
@@ -790,14 +782,14 @@ fn append_drawn(
       first = false;
       node = match &nodes.text {
          Some(fns) if item.icons.is_empty() && !item.text.is_empty() => {
-            let text = if after_text || (pad_icons && after_icons) {
+            let text = if after_text || (message_header && after_icons) {
                format!(" {}", item.text)
             } else {
                item.text
             };
             after_text = true;
             after_icons = false;
-            append_text(node, nodes.child_node, fns, &text, item.color, !pad_icons)
+            append_text(node, nodes.child_node, fns, &text, item.color, !message_header)
          },
          _ => {
             after_text = false;
@@ -820,7 +812,7 @@ fn append_drawn(
          return node;
       }
    }
-   if pad_icons
+   if message_header
       && (after_icons || after_text)
       && let Some(fns) = &nodes.text
    {

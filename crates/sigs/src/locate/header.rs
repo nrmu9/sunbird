@@ -1338,17 +1338,13 @@ pub fn node_style(ix: &Index<'_>, text: &NodeText, text_color: usize) -> Found<u
       .calls()
       .into_iter()
       .filter_map(|setter| {
-         let steps = ix.func(setter).ok()?.steps();
-         let call = steps
-            .iter()
-            .position(|step| matches!(step.op, Op::Call(_)))?;
-         let Op::Call(getter) = steps[call].op else {
-            return None;
-         };
-         // Windows builds put a `nop` after the call.
-         let next = steps[call + 1..]
-            .iter()
-            .find(|step| step.op != Op::Other || step.writes & (1 << ret) != 0)?;
+         let mut steps = ix.func(setter).ok()?.steps().into_iter();
+         let getter = steps.find_map(|step| match step.op {
+            Op::Call(addr) => Some(addr),
+            _ => None,
+         })?;
+         // Skip padding after the call, but never a write to the return register.
+         let next = steps.find(|step| step.op != Op::Other || step.writes & (1 << ret) != 0)?;
          (next.op == some).then_some(getter)
       })
       .collect();
