@@ -155,6 +155,8 @@ pub enum Tweak {
    CollapseChannels,
    /// Open server folders show in a column beside the server rail.
    FolderColumn,
+   /// The server rail runs across the window.
+   HorizontalServers(RowLook),
    /// Keeps the profile popout's role list drawn whole.
    ExpandProfileRoles,
    StayAfterForward,
@@ -209,6 +211,50 @@ pub enum FolderAct {
    ForceOpen,
 }
 
+/// How the server rail of [`Tweak::HorizontalServers`] runs across the window.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct RowLook {
+   /// Along the window's bottom edge instead of its top one.
+   pub bottom:  bool,
+   pub align:   RowAlign,
+   /// Home comes first from the right.
+   pub reverse: bool,
+}
+
+/// Where the servers of a row sit that they do not fill.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum RowAlign {
+   /// Where the row begins: its left end, or its right one when reversed.
+   #[default]
+   Start,
+   Center,
+   End,
+}
+
+/// What follows `horizontal-servers`, like `:bottom:center:reverse`.
+impl FromStr for RowLook {
+   type Err = ();
+
+   fn from_str(options: &str) -> Result<Self, ()> {
+      let mut look = Self::default();
+      if options.is_empty() {
+         return Ok(look);
+      }
+      for option in options.strip_prefix(':').ok_or(())?.split(':') {
+         match option {
+            "bottom" => look.bottom = true,
+            "center" => look.align = RowAlign::Center,
+            "end" => look.align = RowAlign::End,
+            "reverse" => look.reverse = true,
+            _ => return Err(()),
+         }
+      }
+      Ok(look)
+   }
+}
+
+/// The name of [`Tweak::HorizontalServers`] before its [`RowLook`].
+const HORIZONTAL_SERVERS: &str = "horizontal-servers";
 /// The name of [`Tweak::QuickReactions`] before its count, like
 /// `quick-reactions-5`.
 const QUICK_REACTIONS: &str = "quick-reactions-";
@@ -250,6 +296,9 @@ impl FromStr for Tweak {
          "folder-close-selected" => Self::Folders(FolderAct::CloseSelected),
          "folder-force-open" => Self::Folders(FolderAct::ForceOpen),
          _ => {
+            if let Some(look) = name.strip_prefix(HORIZONTAL_SERVERS) {
+               return look.parse().map(Self::HorizontalServers);
+            }
             if let Some(options) = name.strip_prefix("stream-codecs:") {
                return options.parse().map(Self::StreamCodecs);
             }
@@ -937,6 +986,23 @@ pub struct TapModifiers {
    pub shift: bool,
 }
 
+/// The lens over the media viewer's picture while it is pressed, as each
+/// press starts it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ImageLens {
+   /// How many times as large the lens shows the picture, from 1 to 50.
+   pub zoom:     f64,
+   /// The lens across, in pixels, from 50 to 1000.
+   pub size:     f64,
+   /// Zoom per wheel notch (0.1 to 5). Shift changes the size by 100 times this value.
+   pub speed:    f64,
+   /// Turning the wheel up adds.
+   pub inverted: bool,
+   pub square:   bool,
+   /// Shows the picture's pixels unsmoothed.
+   pub nearest:  bool,
+}
+
 /// Keys held down in Discord's window, as a click on a message saw them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[expect(clippy::struct_excessive_bools, reason = "each field is one key")]
@@ -1075,6 +1141,12 @@ pub trait Platform: Sync {
    /// platform can't tell.
    fn runs_account(&self, _user: u64) -> bool {
       false
+   }
+
+   /// Whether all gateway and history traffic belongs to this one user.
+   /// A platform serving multiple accounts must verify that it has just one.
+   fn only_account(&self, _user: u64) -> bool {
+      cfg!(any(target_os = "android", target_os = "ios"))
    }
 
    /// The OS and CPU plugins are matched against, as `std::env::consts`
@@ -1318,6 +1390,13 @@ pub trait Platform: Sync {
    /// Turns voice channel join interception on or off. On, each user-initiated
    /// join reaches [`crate::wasm_voice_join`].
    fn voice_joins(&self, _on: bool) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Magnifies the media viewer's picture under the pointer while it is
+   /// pressed, or stops. The zoom and size a press ends with reach
+   /// [`crate::wasm_lens_changed`] with the id that came with its lens.
+   fn image_lens(&self, _lens: Option<(u64, ImageLens)>) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }
 

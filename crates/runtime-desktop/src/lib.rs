@@ -82,6 +82,7 @@ mod os;
 mod pending_delete;
 #[cfg(x86_desktop)]
 mod profiles;
+mod rail_row;
 mod reactions;
 #[cfg(any(x86_desktop, target_os = "macos"))]
 mod read_state;
@@ -866,9 +867,9 @@ fn route_direct_calls(image: &Image<'static>) {
    );
 }
 
-/// Rewrites `build_expiry`'s state to its own "not expiring" path, so a build
-/// past its 14-day window keeps connecting instead of dropping the gateway
-/// and blocking on "Build expired".
+/// Rewrites `build_expiry`'s state functions to their own "not expiring" path,
+/// so a build past its 14-day window keeps connecting instead of dropping the
+/// gateway, showing expiry banners, or blocking on "Build expired".
 fn remove_build_expiry(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    let found = match located::BUILD_EXPIRY.get(ix) {
       Ok(found) => found,
@@ -877,17 +878,19 @@ fn remove_build_expiry(image: &Image<'static>, ix: &crate::located::LazyIndex<'_
          return;
       },
    };
-   // The function's own "not expiring" tail, which reads nothing relative to
-   // where it runs.
-   let Some(never) = image.read(found.tail, found.len).map(<[u8]>::to_vec) else {
-      log::warn!("build expiry: the tail at {:#x} is not mapped, leaving it", found.tail);
-      return;
-   };
-   // SAFETY: Discord's own code, written from `DllMain` or the constructor
-   // before it runs.
-   match unsafe { image.write_code(found.state, &never) } {
-      Ok(()) => log::info!("build expiry: off"),
-      Err(err) => log::error!("build expiry: {err}"),
+   for entry in found {
+      // The function's own "not expiring" tail, which reads nothing relative to
+      // where it runs.
+      let Some(never) = image.read(entry.tail, entry.len).map(<[u8]>::to_vec) else {
+         log::warn!("build expiry: the tail at {:#x} is not mapped, leaving it", entry.tail);
+         continue;
+      };
+      // SAFETY: Discord's own code, written from `DllMain` or the constructor
+      // before it runs.
+      match unsafe { image.write_code(entry.state, &never) } {
+         Ok(()) => log::info!("build expiry: off ({:#x})", entry.state),
+         Err(err) => log::error!("build expiry: {err}"),
+      }
    }
 }
 
@@ -943,6 +946,10 @@ impl Platform for Desktop {
       phoenix_runtime::store::front_account(&state.files_dir())
          .and_then(|id| id.parse().ok())
          .map_or(FrontAccount::Untracked, FrontAccount::User)
+   }
+
+   fn only_account(&self, user: u64) -> bool {
+      clients::only(user)
    }
 
    fn runs_account(&self, user: u64) -> bool {
@@ -1245,6 +1252,7 @@ impl Platform for Desktop {
          Tweak::FavoriteMedia => Hold::FavoriteMedia,
          Tweak::CollapseChannels => Hold::CollapsedChannels,
          Tweak::FolderColumn => Hold::FolderColumn,
+         Tweak::HorizontalServers(look) => Hold::HorizontalServers(look),
          Tweak::ExpandProfileRoles => Hold::ExpandRoles,
          Tweak::StayAfterForward => Hold::StayAfterForward,
          Tweak::OpenUnloadedUsers => Hold::OpenUnloadedUsers,
@@ -1368,6 +1376,11 @@ impl Platform for Desktop {
 
    fn command_removed(&self, id: u64) {
       commands::remove_wasm(id);
+   }
+
+   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   fn image_lens(&self, lens: Option<(u64, phoenix_runtime::ImageLens)>) -> Result<(), UiRefusal> {
+      elements::lens::set(lens)
    }
 
    fn message_clicks(&self, on: bool) -> Result<(), UiRefusal> {
