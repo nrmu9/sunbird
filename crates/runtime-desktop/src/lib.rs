@@ -220,7 +220,10 @@ use phoenix_runtime::{
    },
 };
 use phoenix_sigs::{
-   locate::pending,
+   locate::{
+      Family,
+      pending,
+   },
    registry::GatewayRegistry,
 };
 use rquickjs::{
@@ -694,12 +697,14 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
          accessories::install_optimistic_delete(&image, &ix);
       });
       feature("pending_delete", || {
-         match located::get("pending::pending_delete", || pending::pending_delete(&ix)) {
+         match located::get("pending::pending_delete", || {
+            pending::pending_delete(&ix, Family::Desktop)
+         }) {
             Ok(found) => {
                // SAFETY: `found` is of this client, whose threads have not
                // started, and `hook` returns the trampoline.
                unsafe {
-                  phoenix_runtime::pending_delete::install(found, true, |target, detour| {
+                  phoenix_runtime::pending_delete::install(found, |target, detour| {
                      hook::<usize>(&image, target, detour, "pending delete hook failed")
                   });
                }

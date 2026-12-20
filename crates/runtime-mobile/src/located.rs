@@ -1,4 +1,4 @@
-//! What the emoji, staff and viewer star locators found on this host library,
+//! What the startup locators found on this host library,
 //! kept in the phoenix home so later starts skip indexing it. The index holds
 //! tens of MB, and building it held up startup by about 450 ms on a 358202
 //! phone, since the main thread waits on it in the loader's constructor.

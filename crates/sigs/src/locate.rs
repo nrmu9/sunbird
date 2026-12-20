@@ -1154,7 +1154,7 @@ pub const LOCATORS: &[Locator] = &[
       run:      |ix| {
          match (ix.isa, ix.image.format) {
             (crate::index::Isa::Aarch64, phoenix_hook::image::Format::Elf) => {
-               pending::pending_delete(ix).map(|found| found.to_string())
+               pending::pending_delete(ix, Family::Mobile).map(|found| found.to_string())
             },
             _ => Ok("arm64 Android only".to_owned()),
          }
@@ -1782,7 +1782,7 @@ pub const LOCATORS: &[Locator] = &[
    Locator {
       name:     "pending delete",
       families: DESKTOP,
-      run:      |ix| pending::pending_delete(ix).map(|found| found.to_string()),
+      run:      |ix| pending::pending_delete(ix, Family::Desktop).map(|found| found.to_string()),
    },
    #[cfg(desktop_locators)]
    Locator {

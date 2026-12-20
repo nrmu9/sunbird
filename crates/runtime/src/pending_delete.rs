@@ -1,12 +1,9 @@
 //! Keeps your own deleted message on screen when a plugin's `MESSAGE_DELETE`
 //! hook drops its delete, as `message-logger` does.
 //!
-//! Phoenix deletes your own message without the gateway registry
-//! ([`phoenix_sigs::locate::pending`]): it records a pending delete, which
-//! takes the row off the screen at once, and removes the message from the
-//! store when the server confirms it. Both run the `MESSAGE_DELETE` hooks
-//! first here and do nothing when one drops it. A refused delete then changes
-//! nothing, since nothing was taken off.
+//! Desktop hides the row when recording a pending delete. Android keeps it
+//! until confirmation, so leave its record intact for replay after a restart.
+//! Both clients bypass the gateway when removing the confirmed message.
 
 use std::{
    ffi::c_void,
@@ -31,19 +28,14 @@ const DELETE: u64 = u64::MAX;
 /// Hooks what `found` holds through `attach`, which points a function at a
 /// detour and returns its trampoline, or logs why it could not.
 ///
-/// The record is hooked only with `record`, for a client whose record takes
-/// the row off.
-///
 /// # Safety
 ///
 /// `found` is of the running 64-bit client, and `attach` returns code that
 /// runs its target's original body.
-pub unsafe fn install(
-   found: PendingDelete,
-   record: bool,
-   attach: impl Fn(usize, usize) -> Option<usize>,
-) {
-   if record && let Some(record) = attach(found.record, record_detour as *const () as usize) {
+pub unsafe fn install(found: PendingDelete, attach: impl Fn(usize, usize) -> Option<usize>) {
+   if !cfg!(target_os = "android")
+      && let Some(record) = attach(found.record, record_detour as *const () as usize)
+   {
       // SAFETY: the trampoline runs the record, which has this ABI.
       let _ = RECORD.set(unsafe { std::mem::transmute::<usize, RecordFn>(record) });
    }
