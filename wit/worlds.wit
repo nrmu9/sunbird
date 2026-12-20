@@ -17,6 +17,7 @@ world base {
    import ui;
    import tweaks;
    import appearance;
+   import sounds;
    import commands;
    import regex;
    import json;
@@ -75,6 +76,8 @@ world plugin {
    export ui-handler;
    export menu-handler;
    export click-handler;
+   export edited-handler;
+   export lens-handler;
    export commands-handler;
    export arguments-handler;
    export suggestions-handler;
