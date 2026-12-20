@@ -382,18 +382,16 @@ unsafe fn row_press(
       if count == 1 && phase == modal::PHASE_CAPTURE {
          // Capture reaches every row, including when the user clicked outside.
          PRESSED_ROW.set(None);
+         return;
       }
       if !modal::hovered(hitbox, window) {
          return;
       }
       let message = data as u64;
       let row = (window as usize, message);
-      if count == 1 {
-         if phase == modal::PHASE_BUBBLE {
-            PRESSED_ROW.set(Some(row));
-         } else if phase == modal::PHASE_CAPTURE && clicked(message, Os::keys_held()) {
-            // A row handler took the press before it could bubble.
-            PRESSED_ROW.set(Some(row));
+      if count == 1 && phase == modal::PHASE_BUBBLE {
+         PRESSED_ROW.set(Some(row));
+         if clicked(message, Os::keys_held()) {
             // SAFETY: GPUI lends the live App to the listener.
             unsafe { modal::stop_propagation(app) };
          }
